@@ -68,7 +68,7 @@ void main() {
   });
 
   test('groupSimilarByDHash groups images within Hamming distance <= 8 and picks highest resolution', () {
-    final files = [
+    const files = [
       const ScannedFile(
         id: 'low_res',
         contentUri: null,

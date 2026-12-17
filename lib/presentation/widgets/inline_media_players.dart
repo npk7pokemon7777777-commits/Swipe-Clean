@@ -67,7 +67,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview> {
           _isPlaying = true;
           _initializing = false;
         });
-      } catch (e) {
+      } catch (_) {
         if (mounted) {
           setState(() {
             _initializing = false;

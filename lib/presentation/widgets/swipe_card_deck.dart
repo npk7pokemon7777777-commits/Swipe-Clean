@@ -294,7 +294,7 @@ class _FileSwipeCard extends StatelessWidget {
                       left: 20,
                       child: Opacity(
                         opacity: keepOpacity,
-                        child: _SwipeStamp(label: 'KEEP', color: AppTheme.emerald, angle: -0.18),
+                        child: const _SwipeStamp(label: 'KEEP', color: AppTheme.emerald, angle: -0.18),
                       ),
                     ),
                   if (deleteOpacity > 0.05)
@@ -303,7 +303,7 @@ class _FileSwipeCard extends StatelessWidget {
                       right: 20,
                       child: Opacity(
                         opacity: deleteOpacity,
-                        child: _SwipeStamp(label: 'DELETE', color: AppTheme.coral, angle: 0.18),
+                        child: const _SwipeStamp(label: 'DELETE', color: AppTheme.coral, angle: 0.18),
                       ),
                     ),
                   if (skipOpacity > 0.05)
