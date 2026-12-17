@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back stacked card (rotated left) -->
+    <path
+        android:fillColor="#1F2937"
+        android:strokeColor="#374151"
+        android:strokeWidth="1.5"
+        android:pathData="M34,30 L64,25 Q68,24.5 68.7,28.5 L75,66 Q75.7,70 71.7,70.7 L41.7,75.7 Q37.7,76.4 37,72.4 L30.7,34.8 Q30,30.7 34,30 Z" />
+    <!-- Front swipe card (tilted right) -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M39,28 L71,28 Q75,28 75,32 L75,72 Q75,76 71,76 L39,76 Q35,76 35,72 L35,32 Q35,28 39,28 Z" />
+    <!-- Emerald keep checkmark badge inside front card -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M55,40 A11,11 0 1,1 54.99,40 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M49.5,51 L53.5,55 L61,47" />
+    <!-- Subtle card footer bars -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M42,65 L68,65 Q69.5,65 69.5,66.5 Q69.5,68 68,68 L42,68 Q40.5,68 40.5,66.5 Q40.5,65 42,65 Z" />
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M46,70 L64,70 Q65,70 65,71 Q65,72 64,72 L46,72 Q45,72 45,71 Q45,70 46,70 Z" />
+</vector>

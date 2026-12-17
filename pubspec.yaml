@@ -1,0 +1,30 @@
+name: swipeclean
+description: Offline Android storage cleaner — swipe right to keep, left to delete, with review queue, 30-day recycle bin, and duplicate finder.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  sqflite: ^2.3.3+1
+  path_provider: ^2.1.4
+  path: ^1.9.0
+  crypto: ^3.0.5
+  image: ^4.2.0
+  video_player: ^2.9.2
+  just_audio: ^0.9.40
+  permission_handler: ^11.3.1
+  intl: ^0.19.0
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

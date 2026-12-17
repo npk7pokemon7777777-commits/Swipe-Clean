@@ -1,0 +1,6 @@
+{
+  "name": "SwipeClean",
+  "description": "Offline Android storage cleaner in Flutter — swipe right to keep, left to delete, with 2-step review queue, 30-day recycle bin, and duplicate finder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
