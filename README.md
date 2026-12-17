@@ -11,26 +11,6 @@ Review your phone's clutter one card at a time:
 
 ---
 
-## Build the APK with No Computer (GitHub Actions on Your Phone)
-
-You can compile and download the installable `.apk` completely from your phone's browser:
-
-1. **Create a GitHub account** (or sign in at `https://github.com`) on your phone browser.
-2. **Create a new repository** on GitHub (e.g., `swipeclean`, Public or Private).
-3. **Upload this project** to the repository:
-   - On desktop or Termux/Git client: `git init && git add . && git commit -m "Initial SwipeClean" && git push`
-   - Or on phone browser: tap **Add file → Upload files**, upload the project folders (`lib`, `android`, `test`, `.github`, `pubspec.yaml`, `analysis_options.yaml`, `README.md`), and tap **Commit changes**. *(Make sure `.github/workflows/build-apk.yml` is included.)*
-4. Open the **Actions** tab in your GitHub repository.
-   - Tap **Build SwipeClean Android APK**.
-   - If it hasn't started automatically, tap **Run workflow → Run workflow**.
-5. Wait ~3–5 minutes for the green checkmark.
-6. Scroll down to **Artifacts** on the completed run page and tap **SwipeClean-Android-APKs** to download the `.zip`.
-7. Open your phone's **Files** app, extract the `.zip`, and install:
-   - **`app-arm64-v8a-release.apk`** (recommended for nearly all modern Android phones, smaller file)
-   - or **`app-release.apk`** (universal APK for any device)
-
----
-
 ## How to Sideload & Grant Permissions on Android 15
 
 ### 1. Sideloading the APK
