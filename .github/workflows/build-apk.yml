@@ -82,15 +82,16 @@ jobs:
             --dart-define=ONEDRIVE_CLIENT_ID=${{ secrets.ONEDRIVE_CLIENT_ID }}
             
       - name: Print APK SHA-1 fingerprint
-        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep SHA1
-      
+        run: |
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep SHA1
+            
       - name: Upload APK artifacts
-     uses: actions/upload-artifact@v4
-     with:
-       name: SwipeClean-Android-APKs
-       path: |
-         build/app/outputs/flutter-apk/app-release.apk
-         build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-         build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-         build/app/outputs/flutter-apk/app-x86_64-release.apk
-       retention-days: 30
+        uses: actions/upload-artifact@v4
+        with:
+         name: SwipeClean-Android-APKs
+         path: |
+           build/app/outputs/flutter-apk/app-release.apk
+           build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+           build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+           build/app/outputs/flutter-apk/app-x86_64-release.apk
+         retention-days: 30
