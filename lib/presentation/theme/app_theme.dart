@@ -24,7 +24,7 @@ class AppTheme {
       brightness: Brightness.dark,
       colorScheme: scheme,
       scaffoldBackgroundColor: const Color(0xFF090D12),
-      cardTheme: CardTheme(
+      cardTheme: CardThemeData(
         color: const Color(0xFF131922),
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -64,7 +64,7 @@ class AppTheme {
       brightness: Brightness.light,
       colorScheme: scheme,
       scaffoldBackgroundColor: const Color(0xFFF1F5F9),
-      cardTheme: CardTheme(
+      cardTheme: CardThemeData(
         color: Colors.white,
         elevation: 0,
         shape: RoundedRectangleBorder(

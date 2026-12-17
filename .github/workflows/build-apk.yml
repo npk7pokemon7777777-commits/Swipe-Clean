@@ -2,9 +2,7 @@ name: Build SwipeClean Android APK
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -27,6 +25,19 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      - name: Ensure Gradle wrapper exists
+        run: |
+          if [ ! -f android/gradlew ]; then
+            TMP_DIR=$(mktemp -d)
+            flutter create --org com.swipeclean "$TMP_DIR/tmp_app"
+            cp "$TMP_DIR/tmp_app/android/gradlew" android/gradlew
+            cp "$TMP_DIR/tmp_app/android/gradlew.bat" android/gradlew.bat
+            mkdir -p android/gradle/wrapper
+            cp "$TMP_DIR/tmp_app/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+            chmod +x android/gradlew
+            rm -rf "$TMP_DIR"
+          fi
 
       - name: Install Dart & Flutter packages
         run: flutter pub get

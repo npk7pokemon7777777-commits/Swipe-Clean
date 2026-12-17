@@ -286,10 +286,10 @@ class MainActivity : FlutterActivity() {
             MediaStore.Files.FileColumns.MIME_TYPE,
             MediaStore.Files.FileColumns.MEDIA_TYPE,
             MediaStore.MediaColumns.WIDTH,
-            MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.DURATION
+            MediaStore.MediaColumns.HEIGHT
         ).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.DURATION)
                 add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
             }
         }.toTypedArray()
