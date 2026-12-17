@@ -41,7 +41,10 @@ jobs:
 
       - name: Install Dart & Flutter packages
         run: flutter pub get
-
+        
+      - name: Generate Android app icon
+        run: dart run flutter_launcher_icons
+        
       - name: Run static analyzer
         run: flutter analyze --no-fatal-infos
 
