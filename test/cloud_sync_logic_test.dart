@@ -56,4 +56,27 @@ void main() {
     final cleared = updated.copyWith(clearActiveCloudProvider: true);
     expect(cleared.activeCloudProviderName, isNull);
   });
+
+  test('AppSettings tracks separate Google Drive and OneDrive destination folders', () {
+    const base = AppSettings();
+    expect(base.folderIdForProvider('googleDrive'), '');
+    expect(base.folderNameForProvider('googleDrive'), 'SwipeClean Backup');
+    expect(base.folderNameForProvider('oneDrive'), 'SwipeClean Backup');
+
+    final custom = base.copyWith(
+      googleFolderId: 'g_folder_123',
+      googleFolderName: 'My Drive / Photos Archive',
+      oneDriveFolderId: 'od_folder_456',
+      oneDriveFolderName: 'OneDrive / Camera Archive',
+    );
+    expect(custom.folderIdForProvider('googleDrive'), 'g_folder_123');
+    expect(custom.folderNameForProvider('googleDrive'), 'My Drive / Photos Archive');
+    expect(custom.folderIdForProvider('oneDrive'), 'od_folder_456');
+    expect(custom.folderNameForProvider('oneDrive'), 'OneDrive / Camera Archive');
+
+    const rootFolder = CloudFolder(id: '', name: 'My Drive');
+    const subFolder = CloudFolder(id: 'sub_1', name: '2026', parentId: '');
+    expect(rootFolder.isRoot, true);
+    expect(subFolder.isRoot, false);
+  });
 }

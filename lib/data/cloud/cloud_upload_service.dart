@@ -11,10 +11,52 @@ class CloudUploadService {
   final StorageChannel _channel;
   static const int _chunkSize = 1024 * 1024 * 2; // 2 MB chunks (320 KB aligned for OneDrive)
 
+  Future<List<CloudFolder>> listFolders({
+    required CloudAccount account,
+    String parentFolderId = '',
+  }) async {
+    if (account.provider == CloudProvider.googleDrive) {
+      return _listGoogleDriveFolders(
+        token: account.accessToken,
+        parentFolderId: parentFolderId,
+      );
+    } else {
+      return _listOneDriveFolders(
+        token: account.accessToken,
+        parentFolderId: parentFolderId,
+      );
+    }
+  }
+
+  Future<CloudFolder> createFolder({
+    required CloudAccount account,
+    required String name,
+    String parentFolderId = '',
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw StateError('Folder name cannot be empty.');
+    }
+    if (account.provider == CloudProvider.googleDrive) {
+      return _createGoogleDriveFolder(
+        token: account.accessToken,
+        name: trimmed,
+        parentFolderId: parentFolderId,
+      );
+    } else {
+      return _createOneDriveFolder(
+        token: account.accessToken,
+        name: trimmed,
+        parentFolderId: parentFolderId,
+      );
+    }
+  }
+
   Future<CloudUploadResult> uploadFile({
     required CloudAccount account,
     required ScannedFile file,
     required String targetFolderName,
+    String targetFolderId = '',
   }) async {
     try {
       if (account.provider == CloudProvider.googleDrive) {
@@ -22,6 +64,7 @@ class CloudUploadService {
           token: account.accessToken,
           file: file,
           folderName: targetFolderName,
+          folderId: targetFolderId,
         );
         return CloudUploadResult(success: true, remoteFileId: id);
       } else {
@@ -29,11 +72,158 @@ class CloudUploadService {
           token: account.accessToken,
           file: file,
           folderName: targetFolderName,
+          folderId: targetFolderId,
         );
         return CloudUploadResult(success: true, remoteFileId: id);
       }
     } catch (e) {
       return CloudUploadResult(success: false, errorMessage: '$e');
+    }
+  }
+
+  Future<List<CloudFolder>> _listGoogleDriveFolders({
+    required String token,
+    required String parentFolderId,
+  }) async {
+    final client = HttpClient();
+    try {
+      final parent = parentFolderId.isEmpty ? 'root' : parentFolderId.replaceAll("'", "\\'");
+      final queryUri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+        'q': "'$parent' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false",
+        'fields': 'files(id,name)',
+        'orderBy': 'name',
+        'pageSize': '100',
+        'spaces': 'drive',
+      });
+      final req = await client.getUrl(queryUri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final res = await req.close();
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw StateError('Failed to list Google Drive folders (${res.statusCode}): $text');
+      }
+      final parsed = jsonDecode(text) as Map<String, Object?>;
+      final files = parsed['files'] as List<Object?>? ?? const [];
+      return files
+          .whereType<Map<String, Object?>>()
+          .map(
+            (m) => CloudFolder(
+              id: m['id'] as String? ?? '',
+              name: m['name'] as String? ?? 'Folder',
+              parentId: parentFolderId,
+            ),
+          )
+          .where((f) => f.id.isNotEmpty)
+          .toList();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<CloudFolder> _createGoogleDriveFolder({
+    required String token,
+    required String name,
+    required String parentFolderId,
+  }) async {
+    final client = HttpClient();
+    try {
+      final req = await client.postUrl(
+        Uri.parse('https://www.googleapis.com/drive/v3/files'),
+      );
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({
+        'name': name,
+        'mimeType': 'application/vnd.google-apps.folder',
+        if (parentFolderId.isNotEmpty) 'parents': [parentFolderId],
+      }));
+      final res = await req.close();
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw StateError('Could not create Google Drive folder (${res.statusCode}): $text');
+      }
+      final created = jsonDecode(text) as Map<String, Object?>;
+      return CloudFolder(
+        id: created['id'] as String? ?? '',
+        name: created['name'] as String? ?? name,
+        parentId: parentFolderId,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<List<CloudFolder>> _listOneDriveFolders({
+    required String token,
+    required String parentFolderId,
+  }) async {
+    final client = HttpClient();
+    try {
+      final path = parentFolderId.isEmpty
+          ? '/v1.0/me/drive/root/children'
+          : '/v1.0/me/drive/items/${Uri.encodeComponent(parentFolderId)}/children';
+      final queryUri = Uri.https('graph.microsoft.com', path, {
+        r'$filter': 'folder ne null',
+        r'$select': 'id,name',
+        r'$orderby': 'name',
+        r'$top': '100',
+      });
+      final req = await client.getUrl(queryUri);
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final res = await req.close();
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw StateError('Failed to list OneDrive folders (${res.statusCode}): $text');
+      }
+      final parsed = jsonDecode(text) as Map<String, Object?>;
+      final items = parsed['value'] as List<Object?>? ?? const [];
+      return items
+          .whereType<Map<String, Object?>>()
+          .map(
+            (m) => CloudFolder(
+              id: m['id'] as String? ?? '',
+              name: m['name'] as String? ?? 'Folder',
+              parentId: parentFolderId,
+            ),
+          )
+          .where((f) => f.id.isNotEmpty)
+          .toList();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<CloudFolder> _createOneDriveFolder({
+    required String token,
+    required String name,
+    required String parentFolderId,
+  }) async {
+    final client = HttpClient();
+    try {
+      final path = parentFolderId.isEmpty
+          ? '/v1.0/me/drive/root/children'
+          : '/v1.0/me/drive/items/${Uri.encodeComponent(parentFolderId)}/children';
+      final req = await client.postUrl(Uri.https('graph.microsoft.com', path));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({
+        'name': name,
+        'folder': <String, Object?>{},
+        '@microsoft.graph.conflictBehavior': 'rename',
+      }));
+      final res = await req.close();
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw StateError('Could not create OneDrive folder (${res.statusCode}): $text');
+      }
+      final created = jsonDecode(text) as Map<String, Object?>;
+      return CloudFolder(
+        id: created['id'] as String? ?? '',
+        name: created['name'] as String? ?? name,
+        parentId: parentFolderId,
+      );
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -83,22 +273,12 @@ class CloudUploadService {
         }
       }
 
-      final createReq = await client.postUrl(
-        Uri.parse('https://www.googleapis.com/drive/v3/files'),
+      final created = await _createGoogleDriveFolder(
+        token: token,
+        name: folderName,
+        parentFolderId: '',
       );
-      createReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      createReq.headers.contentType = ContentType.json;
-      createReq.write(jsonEncode({
-        'name': folderName,
-        'mimeType': 'application/vnd.google-apps.folder',
-      }));
-      final createRes = await createReq.close();
-      final createText = await createRes.transform(utf8.decoder).join();
-      if (createRes.statusCode < 200 || createRes.statusCode >= 300) {
-        throw StateError('Google Drive folder error (${createRes.statusCode}): $createText');
-      }
-      final created = jsonDecode(createText) as Map<String, Object?>;
-      return created['id'] as String? ?? '';
+      return created.id;
     } finally {
       client.close(force: true);
     }
@@ -108,8 +288,10 @@ class CloudUploadService {
     required String token,
     required ScannedFile file,
     required String folderName,
+    required String folderId,
   }) async {
-    final folderId = await _ensureGoogleDriveFolder(token, folderName);
+    final resolvedFolderId =
+        folderId.isNotEmpty ? folderId : await _ensureGoogleDriveFolder(token, folderName);
     final totalSize = file.sizeBytes;
     if (totalSize <= 0) {
       throw StateError('Cannot upload empty file ${file.name}.');
@@ -127,7 +309,7 @@ class CloudUploadService {
       initReq.headers.set('X-Upload-Content-Length', totalSize.toString());
       initReq.write(jsonEncode({
         'name': file.name,
-        if (folderId.isNotEmpty) 'parents': [folderId],
+        if (resolvedFolderId.isNotEmpty) 'parents': [resolvedFolderId],
       }));
       final initRes = await initReq.close();
       await initRes.drain<void>();
@@ -181,17 +363,26 @@ class CloudUploadService {
     required String token,
     required ScannedFile file,
     required String folderName,
+    required String folderId,
   }) async {
     final totalSize = file.sizeBytes;
     if (totalSize <= 0) {
       throw StateError('Cannot upload empty file ${file.name}.');
     }
 
-    final cleanFolder = Uri.encodeComponent(folderName);
     final cleanName = Uri.encodeComponent(file.name);
-    final sessionUri = Uri.parse(
-      'https://graph.microsoft.com/v1.0/me/drive/root:/$cleanFolder/$cleanName:/createUploadSession',
-    );
+    final Uri sessionUri;
+    if (folderId.isNotEmpty) {
+      final cleanFolderId = Uri.encodeComponent(folderId);
+      sessionUri = Uri.parse(
+        'https://graph.microsoft.com/v1.0/me/drive/items/$cleanFolderId:/$cleanName:/createUploadSession',
+      );
+    } else {
+      final cleanFolder = Uri.encodeComponent(folderName);
+      sessionUri = Uri.parse(
+        'https://graph.microsoft.com/v1.0/me/drive/root:/$cleanFolder/$cleanName:/createUploadSession',
+      );
+    }
 
     final client = HttpClient();
     try {

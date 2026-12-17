@@ -12,6 +12,14 @@ class CloudAuthService {
   final StorageChannel _channel;
 
   static const String redirectUri = 'com.swipeclean.app://oauth2redirect';
+  static const String builtInGoogleClientId = String.fromEnvironment('GOOGLE_DRIVE_CLIENT_ID');
+  static const String builtInOneDriveClientId = String.fromEnvironment('ONEDRIVE_CLIENT_ID');
+
+  static String defaultClientIdFor(CloudProvider provider) {
+    return provider == CloudProvider.googleDrive
+        ? builtInGoogleClientId.trim()
+        : builtInOneDriveClientId.trim();
+  }
 
   static String generateCodeVerifier() {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
@@ -166,7 +174,7 @@ class CloudAuthService {
         'client_id': clientId,
         'redirect_uri': redirectUri,
         'response_type': 'code',
-        'scope': 'https://www.googleapis.com/auth/drive.file openid email profile',
+        'scope': 'https://www.googleapis.com/auth/drive openid email profile',
         'code_challenge': challenge,
         'code_challenge_method': 'S256',
         'state': state,

@@ -12,11 +12,13 @@ import {
 } from 'lucide-react';
 import { INITIAL_RECYCLE_BIN, INITIAL_SAMPLE_FILES } from './data/sampleFiles';
 import {
+  DEFAULT_CLOUD_FOLDERS,
   findDuplicateGroups,
   formatBytes,
   groupFilesByMonth,
   partitionRecycleBin,
   type CloudAccountInfo,
+  type CloudFolderNode,
   type CloudProvider,
   type DuplicateGroup,
   type MediaCategory,
@@ -44,6 +46,11 @@ interface PersistedState {
   cloudAccounts: CloudAccountInfo[];
   activeCloudProvider: CloudProvider | null;
   cloudFolderName: string;
+  googleFolderId: string;
+  googleFolderName: string;
+  oneDriveFolderId: string;
+  oneDriveFolderName: string;
+  cloudFolders: CloudFolderNode[];
   deleteLocalAfterCloud: boolean;
   deletedIds: string[];
   recycleBin: RecycleBinEntry[];
@@ -70,6 +77,11 @@ function loadInitialState(): PersistedState {
     cloudAccounts: [],
     activeCloudProvider: null,
     cloudFolderName: 'SwipeClean Backup',
+    googleFolderId: 'g_backup',
+    googleFolderName: 'My Drive / SwipeClean Backup',
+    oneDriveFolderId: 'm_backup',
+    oneDriveFolderName: 'OneDrive / SwipeClean Backup',
+    cloudFolders: DEFAULT_CLOUD_FOLDERS,
     deleteLocalAfterCloud: true,
     deletedIds: [],
     recycleBin: INITIAL_RECYCLE_BIN,
@@ -95,6 +107,11 @@ function loadInitialState(): PersistedState {
       cloudAccounts: parsed.cloudAccounts ?? [],
       activeCloudProvider: parsed.activeCloudProvider ?? null,
       cloudFolderName: parsed.cloudFolderName ?? 'SwipeClean Backup',
+      googleFolderId: parsed.googleFolderId ?? 'g_backup',
+      googleFolderName: parsed.googleFolderName ?? 'My Drive / SwipeClean Backup',
+      oneDriveFolderId: parsed.oneDriveFolderId ?? 'm_backup',
+      oneDriveFolderName: parsed.oneDriveFolderName ?? 'OneDrive / SwipeClean Backup',
+      cloudFolders: parsed.cloudFolders ?? DEFAULT_CLOUD_FOLDERS,
       deleteLocalAfterCloud: parsed.deleteLocalAfterCloud ?? true,
       recycleBin: purged.active,
       onboardingCompleted: autostart ? true : Boolean(parsed.onboardingCompleted),
@@ -167,6 +184,11 @@ export default function App() {
       ? 'Google Drive'
       : 'OneDrive'
     : null;
+  const activeCloudFolderLabel = activeCloudAccount
+    ? activeCloudAccount.provider === 'google'
+      ? persisted.googleFolderName
+      : persisted.oneDriveFolderName
+    : persisted.cloudFolderName;
 
   const mediaGroups = useMemo(() => {
     const categories: MediaCategory[] = ['Photos', 'Videos', 'Audio', 'Documents', 'Downloads', 'Others'];
@@ -373,6 +395,46 @@ export default function App() {
         activeCloudProvider: nextActive,
       };
     });
+  };
+
+  const handleCreateCloudFolder = (
+    provider: CloudProvider,
+    name: string,
+    parentId: string,
+  ): CloudFolderNode => {
+    const newFolder: CloudFolderNode = {
+      id: `${provider}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      parentId,
+      provider,
+    };
+    setPersisted((prev) => ({
+      ...prev,
+      cloudFolders: [...prev.cloudFolders, newFolder],
+    }));
+    return newFolder;
+  };
+
+  const handleSelectCloudFolder = (
+    provider: CloudProvider,
+    _folderId: string,
+    pathLabel: string,
+  ) => {
+    setPersisted((prev) =>
+      provider === 'google'
+        ? {
+            ...prev,
+            googleFolderId: _folderId,
+            googleFolderName: pathLabel,
+            cloudFolderName: pathLabel,
+          }
+        : {
+            ...prev,
+            oneDriveFolderId: _folderId,
+            oneDriveFolderName: pathLabel,
+            cloudFolderName: pathLabel,
+          },
+    );
   };
 
   const handleKeepDuplicateBest = (group: DuplicateGroup, chosenBest: ScannedFile) => {
@@ -633,12 +695,15 @@ export default function App() {
             queue={pendingFiles}
             cloudQueue={cloudFiles}
             activeCloudAccount={activeCloudAccount}
-            cloudFolderName={persisted.cloudFolderName}
+            cloudFolderName={activeCloudFolderLabel}
+            cloudFolders={persisted.cloudFolders}
             deleteLocalAfterCloud={persisted.deleteLocalAfterCloud}
             onUnqueue={handleUnqueue}
             onConfirmDelete={handleConfirmDelete}
             onUnqueueCloud={handleUnqueueCloud}
             onConfirmUploadCloud={handleConfirmUploadCloud}
+            onCreateCloudFolder={handleCreateCloudFolder}
+            onSelectCloudFolder={handleSelectCloudFolder}
             onOpenSettings={() => setActiveTab('settings')}
           />
         ) : activeTab === 'duplicates' ? (
@@ -667,6 +732,9 @@ export default function App() {
             cloudAccounts={persisted.cloudAccounts}
             activeCloudProvider={persisted.activeCloudProvider}
             cloudFolderName={persisted.cloudFolderName}
+            googleFolderName={persisted.googleFolderName}
+            oneDriveFolderName={persisted.oneDriveFolderName}
+            cloudFolders={persisted.cloudFolders}
             deleteLocalAfterCloud={persisted.deleteLocalAfterCloud}
             onConnectCloud={handleConnectCloud}
             onDisconnectCloud={handleDisconnectCloud}
@@ -676,6 +744,8 @@ export default function App() {
             onChangeCloudFolder={(cloudFolderName) =>
               setPersisted((prev) => ({ ...prev, cloudFolderName }))
             }
+            onCreateCloudFolder={handleCreateCloudFolder}
+            onSelectCloudFolder={handleSelectCloudFolder}
             onToggleDeleteAfterCloud={() =>
               setPersisted((prev) => ({
                 ...prev,

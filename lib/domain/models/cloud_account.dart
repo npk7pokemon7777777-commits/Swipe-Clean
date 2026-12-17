@@ -88,3 +88,17 @@ class CloudUploadResult {
   final String? remoteFileId;
   final String? errorMessage;
 }
+
+class CloudFolder {
+  const CloudFolder({
+    required this.id,
+    required this.name,
+    this.parentId,
+  });
+
+  final String id;
+  final String name;
+  final String? parentId;
+
+  bool get isRoot => id.isEmpty;
+}

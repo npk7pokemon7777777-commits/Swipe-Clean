@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_CLOUD_FOLDERS,
+  buildCloudFolderPath,
   detectAppSource,
   filterAndSortDeck,
   findDuplicateGroups,
   formatBytes,
   groupFilesByMonth,
+  listCloudFoldersForParent,
   partitionRecycleBin,
   daysRemainingInBin,
   type ScannedFile,
@@ -121,4 +124,23 @@ test('partitionRecycleBin auto-purges entries past 30 days', () => {
   assert.deepEqual(result.active.map((e) => e.id), ['fresh']);
   assert.deepEqual(result.expired.map((e) => e.id), ['expired']);
   assert.equal(formatBytes(1536 * 1024), '1.5 MB');
+});
+
+test('cloud folder helpers list children and build nested paths for Google Drive and OneDrive', () => {
+  const rootGoogle = listCloudFoldersForParent(DEFAULT_CLOUD_FOLDERS, 'google', '');
+  assert.equal(rootGoogle.some((f) => f.name === 'Pictures'), true);
+  assert.equal(rootGoogle.some((f) => f.name === '2026'), false);
+
+  const nestedGoogle = listCloudFoldersForParent(DEFAULT_CLOUD_FOLDERS, 'google', 'g_pics');
+  assert.deepEqual(nestedGoogle.map((f) => f.name), ['2026']);
+
+  assert.equal(buildCloudFolderPath(DEFAULT_CLOUD_FOLDERS, 'google', ''), 'My Drive');
+  assert.equal(
+    buildCloudFolderPath(DEFAULT_CLOUD_FOLDERS, 'google', 'g_pics_2026'),
+    'My Drive / Pictures / 2026',
+  );
+  assert.equal(
+    buildCloudFolderPath(DEFAULT_CLOUD_FOLDERS, 'microsoft', 'm_roll'),
+    'OneDrive / Pictures / Camera Roll',
+  );
 });

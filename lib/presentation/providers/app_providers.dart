@@ -387,6 +387,57 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
     state = state.copyWith(settings: next);
   }
 
+  Future<List<CloudFolder>> listCloudFolders(
+    CloudProvider provider, {
+    String parentFolderId = '',
+  }) async {
+    var account = state.accountFor(provider);
+    if (account == null) {
+      throw StateError('${provider.label} is not connected.');
+    }
+    account = await _cloudAuth.ensureValidToken(account);
+    await _db.upsertCloudAccount(account);
+    return _cloudUpload.listFolders(account: account, parentFolderId: parentFolderId);
+  }
+
+  Future<CloudFolder> createCloudFolder(
+    CloudProvider provider, {
+    required String name,
+    String parentFolderId = '',
+  }) async {
+    var account = state.accountFor(provider);
+    if (account == null) {
+      throw StateError('${provider.label} is not connected.');
+    }
+    account = await _cloudAuth.ensureValidToken(account);
+    await _db.upsertCloudAccount(account);
+    return _cloudUpload.createFolder(
+      account: account,
+      name: name,
+      parentFolderId: parentFolderId,
+    );
+  }
+
+  Future<void> selectCloudFolder(
+    CloudProvider provider, {
+    required String folderId,
+    required String folderPathName,
+  }) async {
+    final next = provider == CloudProvider.googleDrive
+        ? state.settings.copyWith(
+            googleFolderId: folderId,
+            googleFolderName: folderPathName,
+            cloudFolderName: folderPathName,
+          )
+        : state.settings.copyWith(
+            oneDriveFolderId: folderId,
+            oneDriveFolderName: folderPathName,
+            cloudFolderName: folderPathName,
+          );
+    await _db.saveSettings(next);
+    state = state.copyWith(settings: next);
+  }
+
   Future<void> queueForCloud(ScannedFile file) async {
     await _db.addToCloudQueue(file);
     final cloudQ = await _db.getCloudQueue();
@@ -422,12 +473,16 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
       account = await _cloudAuth.ensureValidToken(account);
       await _db.upsertCloudAccount(account);
 
+      final targetFolderId = state.settings.folderIdForProvider(account.provider.name);
+      final targetFolderName = state.settings.folderNameForProvider(account.provider.name);
+
       for (var i = 0; i < files.length; i++) {
         final file = files[i];
         final res = await _cloudUpload.uploadFile(
           account: account,
           file: file,
-          targetFolderName: state.settings.cloudFolderName,
+          targetFolderName: targetFolderName,
+          targetFolderId: targetFolderId,
         );
         if (res.success) {
           uploadedFiles.add(file);

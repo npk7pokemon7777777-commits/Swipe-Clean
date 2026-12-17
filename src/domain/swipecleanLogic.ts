@@ -28,6 +28,55 @@ export interface CloudAccountInfo {
   connectedAtMs: number;
 }
 
+export interface CloudFolderNode {
+  id: string;
+  name: string;
+  parentId: string;
+  provider: CloudProvider;
+}
+
+export const DEFAULT_CLOUD_FOLDERS: CloudFolderNode[] = [
+  { id: 'g_cam', name: 'Camera Uploads', parentId: '', provider: 'google' },
+  { id: 'g_pics', name: 'Pictures', parentId: '', provider: 'google' },
+  { id: 'g_pics_2026', name: '2026', parentId: 'g_pics', provider: 'google' },
+  { id: 'g_docs', name: 'Documents', parentId: '', provider: 'google' },
+  { id: 'g_backup', name: 'SwipeClean Backup', parentId: '', provider: 'google' },
+  { id: 'm_pics', name: 'Pictures', parentId: '', provider: 'microsoft' },
+  { id: 'm_roll', name: 'Camera Roll', parentId: 'm_pics', provider: 'microsoft' },
+  { id: 'm_docs', name: 'Documents', parentId: '', provider: 'microsoft' },
+  { id: 'm_backup', name: 'SwipeClean Backup', parentId: '', provider: 'microsoft' },
+];
+
+export function listCloudFoldersForParent(
+  folders: CloudFolderNode[],
+  provider: CloudProvider,
+  parentId: string,
+): CloudFolderNode[] {
+  return folders
+    .filter((f) => f.provider === provider && f.parentId === parentId)
+    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+export function buildCloudFolderPath(
+  folders: CloudFolderNode[],
+  provider: CloudProvider,
+  folderId: string,
+): string {
+  const rootLabel = provider === 'google' ? 'My Drive' : 'OneDrive';
+  if (!folderId) return rootLabel;
+  const parts: string[] = [];
+  let currentId: string | undefined = folderId;
+  const seen = new Set<string>();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const node = folders.find((f) => f.provider === provider && f.id === currentId);
+    if (!node) break;
+    parts.unshift(node.name);
+    currentId = node.parentId || undefined;
+  }
+  return parts.length > 0 ? `${rootLabel} / ${parts.join(' / ')}` : rootLabel;
+}
+
 export interface ScannedFile {
   id: string;
   name: string;

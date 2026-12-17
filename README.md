@@ -38,6 +38,14 @@ Review your phone's clutter one card at a time:
   - The swipe deck paginates 30 cards at a time and uses a bounded memory + disk LRU thumbnail cache to handle 50,000+ files smoothly.
 - **Personal Sideloading Note**: `MANAGE_EXTERNAL_STORAGE` is intended for personal sideloading and full internal storage cleanup; Google Play Store distribution typically restricts broad all-files access unless an app's core Play declaration qualifies.
 
+## Optional Cloud Backup (Google Drive & Microsoft OneDrive)
+
+- SwipeClean works 100% offline by default. Optionally connect **Google Drive**, **Microsoft OneDrive**, or both under **Settings → Cloud Accounts (Optional)** to enable the **Move to Cloud** button in swipe decks and browse/select a target cloud folder.
+- **Zero-prompt sign-in in APK builds:** Add two repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
+  - `GOOGLE_DRIVE_CLIENT_ID`: Your Google Cloud OAuth Client ID (Android/Web) with redirect URI `com.swipeclean.app://oauth2redirect` (keep OAuth Consent Screen in Testing and add your Gmail under Test users).
+  - `ONEDRIVE_CLIENT_ID`: Your Microsoft Entra (Azure) App Client ID with Mobile/Desktop redirect URI `com.swipeclean.app://oauth2redirect`.
+  GitHub Actions passes both via `--dart-define` when compiling the APK so tapping **Connect** opens the standard Google/Microsoft account sign-in directly.
+
 ## Known Limitations
 - `Android/data` and `Android/obb` subtrees are restricted by Android 11+ scoped storage and are intentionally skipped.
 - MediaStore items trashed on Android 11+ follow Android's system Trash lifecycle; non-media items are managed in SwipeClean's private external recycle bin and auto-purged on startup after the configured retention window (default 30 days).

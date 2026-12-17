@@ -1,21 +1,27 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, CloudUpload, FileText, Trash2, X } from 'lucide-react';
+import { Check, CheckCircle2, CloudUpload, FileText, FolderOpen, Trash2, X } from 'lucide-react';
 import {
   formatBytes,
   type CloudAccountInfo,
+  type CloudFolderNode,
+  type CloudProvider,
   type ScannedFile,
 } from '../domain/swipecleanLogic';
+import { CloudFolderPickerModal } from './CloudFolderPickerModal';
 
 interface ReviewQueueViewProps {
   queue: ScannedFile[];
   cloudQueue: ScannedFile[];
   activeCloudAccount: CloudAccountInfo | null;
   cloudFolderName: string;
+  cloudFolders: CloudFolderNode[];
   deleteLocalAfterCloud: boolean;
   onUnqueue: (ids: string[]) => void;
   onConfirmDelete: (selected: ScannedFile[]) => void;
   onUnqueueCloud: (ids: string[]) => void;
   onConfirmUploadCloud: (files: ScannedFile[]) => void;
+  onCreateCloudFolder: (provider: CloudProvider, name: string, parentId: string) => CloudFolderNode;
+  onSelectCloudFolder: (provider: CloudProvider, folderId: string, pathLabel: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -24,16 +30,20 @@ export function ReviewQueueView({
   cloudQueue,
   activeCloudAccount,
   cloudFolderName,
+  cloudFolders,
   deleteLocalAfterCloud,
   onUnqueue,
   onConfirmDelete,
   onUnqueueCloud,
   onConfirmUploadCloud,
+  onCreateCloudFolder,
+  onSelectCloudFolder,
   onOpenSettings,
 }: ReviewQueueViewProps) {
   const [deselectedIds, setDeselectedIds] = useState<Set<string>>(() => new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [cloudConfirmOpen, setCloudConfirmOpen] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   const selected = queue.filter((f) => !deselectedIds.has(f.id));
   const selectedBytes = selected.reduce((sum, f) => sum + f.sizeBytes, 0);
@@ -88,13 +98,23 @@ export function ReviewQueueView({
             </div>
 
             {activeCloudAccount ? (
-              <button
-                type="button"
-                onClick={() => setCloudConfirmOpen(true)}
-                className="min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                Upload {cloudQueue.length} files to {providerLabel}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFolderPickerOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <FolderOpen className="w-4 h-4 text-sky-500" />
+                  Change folder
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudConfirmOpen(true)}
+                  className="min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  Upload {cloudQueue.length} {cloudQueue.length === 1 ? 'file' : 'files'} to {providerLabel}
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -301,6 +321,20 @@ export function ReviewQueueView({
             </div>
           </div>
         </div>
+      )}
+
+      {folderPickerOpen && activeCloudAccount && (
+        <CloudFolderPickerModal
+          account={activeCloudAccount}
+          folders={cloudFolders}
+          onCreateFolder={(name, parentId) =>
+            onCreateCloudFolder(activeCloudAccount.provider, name, parentId)
+          }
+          onSelectFolder={(folderId, pathLabel) =>
+            onSelectCloudFolder(activeCloudAccount.provider, folderId, pathLabel)
+          }
+          onClose={() => setFolderPickerOpen(false)}
+        />
       )}
     </div>
   );

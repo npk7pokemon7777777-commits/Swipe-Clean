@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Cloud, HardDrive } from 'lucide-react';
+import { Cloud, FolderOpen, HardDrive } from 'lucide-react';
 import {
   formatBytes,
   type CloudAccountInfo,
+  type CloudFolderNode,
   type CloudProvider,
   type SortOption,
 } from '../domain/swipecleanLogic';
+import { CloudFolderPickerModal } from './CloudFolderPickerModal';
 
 export type ThemeChoice = 'dark' | 'light' | 'system';
 
@@ -21,11 +23,16 @@ interface SettingsViewProps {
   cloudAccounts: CloudAccountInfo[];
   activeCloudProvider: CloudProvider | null;
   cloudFolderName: string;
+  googleFolderName: string;
+  oneDriveFolderName: string;
+  cloudFolders: CloudFolderNode[];
   deleteLocalAfterCloud: boolean;
   onConnectCloud: (provider: CloudProvider, email: string) => void;
   onDisconnectCloud: (provider: CloudProvider) => void;
   onChangeActiveCloud: (provider: CloudProvider) => void;
   onChangeCloudFolder: (name: string) => void;
+  onCreateCloudFolder: (provider: CloudProvider, name: string, parentId: string) => CloudFolderNode;
+  onSelectCloudFolder: (provider: CloudProvider, folderId: string, pathLabel: string) => void;
   onToggleDeleteAfterCloud: () => void;
   onChangeTheme: (t: ThemeChoice) => void;
   onChangeDefaultSort: (s: SortOption) => void;
@@ -48,11 +55,16 @@ export function SettingsView({
   cloudAccounts,
   activeCloudProvider,
   cloudFolderName,
+  googleFolderName,
+  oneDriveFolderName,
+  cloudFolders,
   deleteLocalAfterCloud,
   onConnectCloud,
   onDisconnectCloud,
   onChangeActiveCloud,
   onChangeCloudFolder,
+  onCreateCloudFolder,
+  onSelectCloudFolder,
   onToggleDeleteAfterCloud,
   onChangeTheme,
   onChangeDefaultSort,
@@ -63,6 +75,7 @@ export function SettingsView({
   onShowOnboarding,
 }: SettingsViewProps) {
   const [connectingProvider, setConnectingProvider] = useState<CloudProvider | null>(null);
+  const [pickingFolderFor, setPickingFolderFor] = useState<CloudProvider | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [emailError, setEmailError] = useState<string | null>(null);
 
@@ -72,6 +85,18 @@ export function SettingsView({
     cloudAccounts.find((a) => a.provider === activeCloudProvider)?.provider ??
     cloudAccounts[0]?.provider ??
     null;
+  const activeAccount =
+    effectiveActive === 'microsoft'
+      ? microsoftAccount
+      : effectiveActive === 'google'
+        ? googleAccount
+        : null;
+  const pickingAccount =
+    pickingFolderFor === 'google'
+      ? googleAccount
+      : pickingFolderFor === 'microsoft'
+        ? microsoftAccount
+        : null;
 
   const openConnectForm = (provider: CloudProvider) => {
     setConnectingProvider(provider);
@@ -146,18 +171,28 @@ export function SettingsView({
                 )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {googleAccount ? googleAccount.email : 'Not connected'}
+                {googleAccount ? `${googleAccount.email} · ${googleFolderName}` : 'Not connected'}
               </p>
             </div>
           </div>
           {googleAccount ? (
-            <button
-              type="button"
-              onClick={() => onDisconnectCloud('google')}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Disconnect Google Drive
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPickingFolderFor('google')}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-500" />
+                Choose folder
+              </button>
+              <button
+                type="button"
+                onClick={() => onDisconnectCloud('google')}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Disconnect Google Drive
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -183,18 +218,28 @@ export function SettingsView({
                 )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {microsoftAccount ? microsoftAccount.email : 'Not connected'}
+                {microsoftAccount ? `${microsoftAccount.email} · ${oneDriveFolderName}` : 'Not connected'}
               </p>
             </div>
           </div>
           {microsoftAccount ? (
-            <button
-              type="button"
-              onClick={() => onDisconnectCloud('microsoft')}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Disconnect Microsoft OneDrive
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPickingFolderFor('microsoft')}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-500" />
+                Choose folder
+              </button>
+              <button
+                type="button"
+                onClick={() => onDisconnectCloud('microsoft')}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Disconnect Microsoft OneDrive
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -281,21 +326,36 @@ export function SettingsView({
 
         {/* Backup folder & post-upload cleanup */}
         <div className="p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <label htmlFor="cloud-folder-input" className="text-sm font-semibold block">
               Cloud backup folder
             </label>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Folder name created in Drive / OneDrive
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {activeAccount
+                ? activeAccount.provider === 'google'
+                  ? googleFolderName
+                  : oneDriveFolderName
+                : 'Folder name created in Drive / OneDrive'}
             </p>
           </div>
-          <input
-            id="cloud-folder-input"
-            type="text"
-            value={cloudFolderName}
-            onChange={(e) => onChangeCloudFolder(e.target.value)}
-            className="min-h-[44px] w-48 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-xs font-semibold"
-          />
+          {activeAccount ? (
+            <button
+              type="button"
+              onClick={() => setPickingFolderFor(activeAccount.provider)}
+              className="min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <FolderOpen className="w-4 h-4" />
+              Browse Drive Folders
+            </button>
+          ) : (
+            <input
+              id="cloud-folder-input"
+              type="text"
+              value={cloudFolderName}
+              onChange={(e) => onChangeCloudFolder(e.target.value)}
+              className="min-h-[44px] w-48 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-xs font-semibold"
+            />
+          )}
         </div>
 
         <div className="p-5 flex items-center justify-between gap-4">
@@ -442,6 +502,20 @@ export function SettingsView({
           Android 15 (API 35) · Offline-first with optional cloud backup · Lifetime space freed: {formatBytes(freedBytes)} across {deletedCount} files
         </p>
       </div>
+
+      {pickingAccount && (
+        <CloudFolderPickerModal
+          account={pickingAccount}
+          folders={cloudFolders}
+          onCreateFolder={(name, parentId) =>
+            onCreateCloudFolder(pickingAccount.provider, name, parentId)
+          }
+          onSelectFolder={(folderId, pathLabel) =>
+            onSelectCloudFolder(pickingAccount.provider, folderId, pathLabel)
+          }
+          onClose={() => setPickingFolderFor(null)}
+        />
+      )}
     </div>
   );
 }

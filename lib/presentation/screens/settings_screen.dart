@@ -6,73 +6,81 @@ import '../../domain/models/cloud_account.dart';
 import '../../domain/models/scanned_file.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cloud_folder_picker_dialog.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
-  Future<void> _connectProviderDialog(
+  Future<void> _connectProvider(
     BuildContext context,
     WidgetRef ref,
     CloudProvider provider,
     String existingClientId,
   ) async {
-    final controller = TextEditingController(text: existingClientId);
-    final enteredId = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Connect ${provider.label}'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                provider == CloudProvider.googleDrive
-                    ? 'Enter your Google OAuth Android/Web Client ID. Add this redirect URI in your OAuth configuration:'
-                    : 'Enter your Microsoft Entra ID (Azure App) Client ID. Add this redirect URI as a Mobile/Desktop redirect:',
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const SelectableText(
-                  CloudAuthService.redirectUri,
-                  style: TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                decoration: InputDecoration(
-                  labelText: '${provider.label} Client ID',
-                  hintText: provider == CloudProvider.googleDrive
-                      ? '123456-abc.apps.googleusercontent.com'
-                      : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Sign In'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
+    final builtInId = CloudAuthService.defaultClientIdFor(provider);
+    var clientIdToUse = builtInId.isNotEmpty ? builtInId : existingClientId.trim();
 
-    if (enteredId == null || enteredId.isEmpty || !context.mounted) return;
+    if (clientIdToUse.isEmpty) {
+      final controller = TextEditingController();
+      final enteredId = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Connect ${provider.label}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  provider == CloudProvider.googleDrive
+                      ? 'No built-in Google Client ID was bundled in this APK build. Add GOOGLE_DRIVE_CLIENT_ID to GitHub Secrets for one-tap sign-in, or paste it once below with redirect URI:'
+                      : 'No built-in OneDrive Client ID was bundled in this APK build. Add ONEDRIVE_CLIENT_ID to GitHub Secrets for one-tap sign-in, or paste it once below with redirect URI:',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const SelectableText(
+                    CloudAuthService.redirectUri,
+                    style: TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  decoration: InputDecoration(
+                    labelText: '${provider.label} Client ID',
+                    hintText: provider == CloudProvider.googleDrive
+                        ? '123456-abc.apps.googleusercontent.com'
+                        : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Sign In'),
+            ),
+          ],
+        ),
+      );
+      controller.dispose();
+      if (enteredId == null || enteredId.isEmpty) return;
+      clientIdToUse = enteredId;
+    }
+
+    if (!context.mounted) return;
     try {
-      await ref.read(swipeCleanProvider.notifier).connectCloudAccount(provider, enteredId);
+      await ref.read(swipeCleanProvider.notifier).connectCloudAccount(provider, clientIdToUse);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('${provider.label} connected')),
@@ -87,16 +95,25 @@ class SettingsScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _editCloudFolderDialog(
+  Future<void> _pickOrEditCloudFolder(
     BuildContext context,
     WidgetRef ref,
     AppSettings settings,
+    CloudAccount? targetAccount,
   ) async {
+    if (targetAccount != null) {
+      await showDialog<bool>(
+        context: context,
+        builder: (_) => CloudFolderPickerDialog(account: targetAccount),
+      );
+      return;
+    }
+
     final controller = TextEditingController(text: settings.cloudFolderName);
     final nextName = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Destination folder name'),
+        title: const Text('Default backup folder name'),
         content: TextField(
           controller: controller,
           decoration: const InputDecoration(
@@ -117,9 +134,13 @@ class SettingsScreen extends ConsumerWidget {
     controller.dispose();
 
     if (nextName != null && nextName.isNotEmpty) {
-      await ref
-          .read(swipeCleanProvider.notifier)
-          .updateSettings(settings.copyWith(cloudFolderName: nextName));
+      await ref.read(swipeCleanProvider.notifier).updateSettings(
+            settings.copyWith(
+              cloudFolderName: nextName,
+              googleFolderName: nextName,
+              oneDriveFolderName: nextName,
+            ),
+          );
     }
   }
 
@@ -174,14 +195,18 @@ class SettingsScreen extends ConsumerWidget {
                   provider: CloudProvider.googleDrive,
                   icon: Icons.add_to_drive_rounded,
                   account: googleAccount,
+                  selectedFolderName: settings.googleFolderName,
                   isActive: activeCloud?.provider == CloudProvider.googleDrive,
                   busy: state.isConnectingCloud,
-                  onConnect: () => _connectProviderDialog(
+                  onConnect: () => _connectProvider(
                     context,
                     ref,
                     CloudProvider.googleDrive,
                     settings.googleClientId,
                   ),
+                  onPickFolder: googleAccount == null
+                      ? null
+                      : () => _pickOrEditCloudFolder(context, ref, settings, googleAccount),
                   onDisconnect: () => notifier.disconnectCloudAccount(CloudProvider.googleDrive),
                 ),
                 const Divider(height: 1),
@@ -189,14 +214,18 @@ class SettingsScreen extends ConsumerWidget {
                   provider: CloudProvider.oneDrive,
                   icon: Icons.cloud_outlined,
                   account: oneDriveAccount,
+                  selectedFolderName: settings.oneDriveFolderName,
                   isActive: activeCloud?.provider == CloudProvider.oneDrive,
                   busy: state.isConnectingCloud,
-                  onConnect: () => _connectProviderDialog(
+                  onConnect: () => _connectProvider(
                     context,
                     ref,
                     CloudProvider.oneDrive,
                     settings.microsoftClientId,
                   ),
+                  onPickFolder: oneDriveAccount == null
+                      ? null
+                      : () => _pickOrEditCloudFolder(context, ref, settings, oneDriveAccount),
                   onDisconnect: () => notifier.disconnectCloudAccount(CloudProvider.oneDrive),
                 ),
                 if (state.cloudAccounts.length > 1) ...[
@@ -233,9 +262,16 @@ class SettingsScreen extends ConsumerWidget {
                 ListTile(
                   leading: const Icon(Icons.folder_copy_outlined),
                   title: const Text('Cloud backup folder'),
-                  subtitle: Text(settings.cloudFolderName),
-                  trailing: const Icon(Icons.edit_outlined, size: 18),
-                  onTap: () => _editCloudFolderDialog(context, ref, settings),
+                  subtitle: Text(
+                    activeCloud != null
+                        ? settings.folderNameForProvider(activeCloud.provider.name)
+                        : settings.cloudFolderName,
+                  ),
+                  trailing: TextButton(
+                    onPressed: () => _pickOrEditCloudFolder(context, ref, settings, activeCloud),
+                    child: Text(activeCloud != null ? 'Choose' : 'Edit'),
+                  ),
+                  onTap: () => _pickOrEditCloudFolder(context, ref, settings, activeCloud),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
@@ -427,18 +463,22 @@ class _CloudAccountTile extends StatelessWidget {
     required this.provider,
     required this.icon,
     required this.account,
+    required this.selectedFolderName,
     required this.isActive,
     required this.busy,
     required this.onConnect,
+    this.onPickFolder,
     required this.onDisconnect,
   });
 
   final CloudProvider provider;
   final IconData icon;
   final CloudAccount? account;
+  final String selectedFolderName;
   final bool isActive;
   final bool busy;
   final VoidCallback onConnect;
+  final VoidCallback? onPickFolder;
   final VoidCallback onDisconnect;
 
   @override
@@ -467,13 +507,25 @@ class _CloudAccountTile extends StatelessWidget {
       ),
       subtitle: Text(
         connected
-            ? account!.email
+            ? '${account!.email}\nFolder: $selectedFolderName'
             : 'Optional — connect to enable Move to Cloud',
       ),
+      isThreeLine: connected,
       trailing: connected
-          ? TextButton(
-              onPressed: busy ? null : onDisconnect,
-              child: const Text('Disconnect'),
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onPickFolder != null)
+                  IconButton(
+                    tooltip: 'Choose destination folder',
+                    onPressed: busy ? null : onPickFolder,
+                    icon: const Icon(Icons.folder_open_rounded),
+                  ),
+                TextButton(
+                  onPressed: busy ? null : onDisconnect,
+                  child: const Text('Disconnect'),
+                ),
+              ],
             )
           : FilledButton.tonal(
               onPressed: busy ? null : onConnect,

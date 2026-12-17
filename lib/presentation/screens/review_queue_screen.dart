@@ -4,6 +4,7 @@ import '../../domain/logic/formatters.dart';
 import '../../domain/models/scanned_file.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cloud_folder_picker_dialog.dart';
 import '../widgets/file_thumbnail.dart';
 
 class ReviewQueueScreen extends ConsumerStatefulWidget {
@@ -68,14 +69,15 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
 
     final totalBytes = cloudFiles.fold<int>(0, (sum, f) => sum + f.sizeBytes);
     final removeLocal = state.settings.deleteLocalAfterCloudUpload;
+    final folderLabel = state.settings.folderNameForProvider(active.provider.name);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Upload ${cloudFiles.length} files (${formatBytes(totalBytes)})?'),
         content: Text(
           removeLocal
-              ? 'Files will upload to ${active.provider.label} (${active.email}) into "${state.settings.cloudFolderName}", then move local copies to Recycle Bin.'
-              : 'Files will upload to ${active.provider.label} (${active.email}) into "${state.settings.cloudFolderName}" and remain on your phone.',
+              ? 'Files will upload to ${active.provider.label} (${active.email}) into "$folderLabel", then move local copies to Recycle Bin.'
+              : 'Files will upload to ${active.provider.label} (${active.email}) into "$folderLabel" and remain on your phone.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -174,11 +176,19 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
                                   ),
                                 ),
                                 if (activeCloud != null)
-                                  Text(
-                                    activeCloud.provider.label,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: AppTheme.cobalt,
-                                      fontWeight: FontWeight.w700,
+                                  TextButton.icon(
+                                    onPressed: state.isUploadingCloud
+                                        ? null
+                                        : () async {
+                                            await showDialog<bool>(
+                                              context: context,
+                                              builder: (_) => CloudFolderPickerDialog(account: activeCloud),
+                                            );
+                                          },
+                                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                                    label: Text(
+                                      state.settings.folderNameForProvider(activeCloud.provider.name),
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                               ],

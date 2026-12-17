@@ -265,6 +265,10 @@ class AppSettings {
     this.onboardingCompleted = false,
     this.activeCloudProviderName,
     this.cloudFolderName = 'SwipeClean Backup',
+    this.googleFolderId = '',
+    this.googleFolderName = 'SwipeClean Backup',
+    this.oneDriveFolderId = '',
+    this.oneDriveFolderName = 'SwipeClean Backup',
     this.deleteLocalAfterCloudUpload = true,
     this.googleClientId = '',
     this.microsoftClientId = '',
@@ -277,9 +281,22 @@ class AppSettings {
   final bool onboardingCompleted;
   final String? activeCloudProviderName;
   final String cloudFolderName;
+  final String googleFolderId;
+  final String googleFolderName;
+  final String oneDriveFolderId;
+  final String oneDriveFolderName;
   final bool deleteLocalAfterCloudUpload;
   final String googleClientId;
   final String microsoftClientId;
+
+  String folderIdForProvider(String providerName) {
+    return providerName == 'oneDrive' ? oneDriveFolderId : googleFolderId;
+  }
+
+  String folderNameForProvider(String providerName) {
+    final specific = providerName == 'oneDrive' ? oneDriveFolderName : googleFolderName;
+    return specific.isNotEmpty ? specific : cloudFolderName;
+  }
 
   AppSettings copyWith({
     ThemeMode? themeMode,
@@ -290,6 +307,10 @@ class AppSettings {
     String? activeCloudProviderName,
     bool clearActiveCloudProvider = false,
     String? cloudFolderName,
+    String? googleFolderId,
+    String? googleFolderName,
+    String? oneDriveFolderId,
+    String? oneDriveFolderName,
     bool? deleteLocalAfterCloudUpload,
     String? googleClientId,
     String? microsoftClientId,
@@ -304,6 +325,10 @@ class AppSettings {
           ? null
           : (activeCloudProviderName ?? this.activeCloudProviderName),
       cloudFolderName: cloudFolderName ?? this.cloudFolderName,
+      googleFolderId: googleFolderId ?? this.googleFolderId,
+      googleFolderName: googleFolderName ?? this.googleFolderName,
+      oneDriveFolderId: oneDriveFolderId ?? this.oneDriveFolderId,
+      oneDriveFolderName: oneDriveFolderName ?? this.oneDriveFolderName,
       deleteLocalAfterCloudUpload:
           deleteLocalAfterCloudUpload ?? this.deleteLocalAfterCloudUpload,
       googleClientId: googleClientId ?? this.googleClientId,

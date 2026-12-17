@@ -16,7 +16,7 @@ class AppDatabase {
     final dbPath = p.join(dbDir, 'swipeclean.db');
     _db = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE kept_files (
@@ -114,6 +114,10 @@ class AppDatabase {
             onboarding_completed INTEGER NOT NULL DEFAULT 0,
             active_cloud_provider TEXT,
             cloud_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup',
+            google_folder_id TEXT NOT NULL DEFAULT '',
+            google_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup',
+            onedrive_folder_id TEXT NOT NULL DEFAULT '',
+            onedrive_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup',
             delete_local_after_cloud INTEGER NOT NULL DEFAULT 1,
             google_client_id TEXT NOT NULL DEFAULT '',
             microsoft_client_id TEXT NOT NULL DEFAULT ''
@@ -128,6 +132,10 @@ class AppDatabase {
           'onboarding_completed': 0,
           'active_cloud_provider': null,
           'cloud_folder_name': 'SwipeClean Backup',
+          'google_folder_id': '',
+          'google_folder_name': 'SwipeClean Backup',
+          'onedrive_folder_id': '',
+          'onedrive_folder_name': 'SwipeClean Backup',
           'delete_local_after_cloud': 1,
           'google_client_id': '',
           'microsoft_client_id': '',
@@ -178,6 +186,20 @@ class AppDatabase {
           );
           await db.execute(
             "ALTER TABLE settings ADD COLUMN microsoft_client_id TEXT NOT NULL DEFAULT ''",
+          );
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN google_folder_id TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN google_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup'",
+          );
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN onedrive_folder_id TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN onedrive_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup'",
           );
         }
       },
@@ -336,6 +358,10 @@ class AppDatabase {
       onboardingCompleted: ((r['onboarding_completed'] as num?)?.toInt() ?? 0) == 1,
       activeCloudProviderName: r['active_cloud_provider'] as String?,
       cloudFolderName: r['cloud_folder_name'] as String? ?? 'SwipeClean Backup',
+      googleFolderId: r['google_folder_id'] as String? ?? '',
+      googleFolderName: r['google_folder_name'] as String? ?? 'SwipeClean Backup',
+      oneDriveFolderId: r['onedrive_folder_id'] as String? ?? '',
+      oneDriveFolderName: r['onedrive_folder_name'] as String? ?? 'SwipeClean Backup',
       deleteLocalAfterCloudUpload:
           ((r['delete_local_after_cloud'] as num?)?.toInt() ?? 1) == 1,
       googleClientId: r['google_client_id'] as String? ?? '',
@@ -355,6 +381,10 @@ class AppDatabase {
         'onboarding_completed': settings.onboardingCompleted ? 1 : 0,
         'active_cloud_provider': settings.activeCloudProviderName,
         'cloud_folder_name': settings.cloudFolderName,
+        'google_folder_id': settings.googleFolderId,
+        'google_folder_name': settings.googleFolderName,
+        'onedrive_folder_id': settings.oneDriveFolderId,
+        'onedrive_folder_name': settings.oneDriveFolderName,
         'delete_local_after_cloud': settings.deleteLocalAfterCloudUpload ? 1 : 0,
         'google_client_id': settings.googleClientId,
         'microsoft_client_id': settings.microsoftClientId,
