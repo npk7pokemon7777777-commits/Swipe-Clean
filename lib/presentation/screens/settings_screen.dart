@@ -1,12 +1,127 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../data/cloud/cloud_auth_service.dart';
 import '../../domain/logic/formatters.dart';
+import '../../domain/models/cloud_account.dart';
 import '../../domain/models/scanned_file.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
+
+  Future<void> _connectProviderDialog(
+    BuildContext context,
+    WidgetRef ref,
+    CloudProvider provider,
+    String existingClientId,
+  ) async {
+    final controller = TextEditingController(text: existingClientId);
+    final enteredId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Connect ${provider.label}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                provider == CloudProvider.googleDrive
+                    ? 'Enter your Google OAuth Android/Web Client ID. Add this redirect URI in your OAuth configuration:'
+                    : 'Enter your Microsoft Entra ID (Azure App) Client ID. Add this redirect URI as a Mobile/Desktop redirect:',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const SelectableText(
+                  CloudAuthService.redirectUri,
+                  style: TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                decoration: InputDecoration(
+                  labelText: '${provider.label} Client ID',
+                  hintText: provider == CloudProvider.googleDrive
+                      ? '123456-abc.apps.googleusercontent.com'
+                      : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Sign In'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (enteredId == null || enteredId.isEmpty || !context.mounted) return;
+    try {
+      await ref.read(swipeCleanProvider.notifier).connectCloudAccount(provider, enteredId);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${provider.label} connected')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not connect ${provider.label}: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _editCloudFolderDialog(
+    BuildContext context,
+    WidgetRef ref,
+    AppSettings settings,
+  ) async {
+    final controller = TextEditingController(text: settings.cloudFolderName);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Destination folder name'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            labelText: 'Folder name',
+            hintText: 'SwipeClean Backup',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (nextName != null && nextName.isNotEmpty) {
+      await ref
+          .read(swipeCleanProvider.notifier)
+          .updateSettings(settings.copyWith(cloudFolderName: nextName));
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -15,6 +130,9 @@ class SettingsScreen extends ConsumerWidget {
     final settings = state.settings;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final googleAccount = state.accountFor(CloudProvider.googleDrive);
+    final oneDriveAccount = state.accountFor(CloudProvider.oneDrive);
+    final activeCloud = state.activeCloudAccount;
 
     return Scaffold(
       appBar: AppBar(
@@ -45,6 +163,90 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SectionLabel('Cloud Accounts (Optional)'),
+          Card(
+            child: Column(
+              children: [
+                _CloudAccountTile(
+                  provider: CloudProvider.googleDrive,
+                  icon: Icons.add_to_drive_rounded,
+                  account: googleAccount,
+                  isActive: activeCloud?.provider == CloudProvider.googleDrive,
+                  busy: state.isConnectingCloud,
+                  onConnect: () => _connectProviderDialog(
+                    context,
+                    ref,
+                    CloudProvider.googleDrive,
+                    settings.googleClientId,
+                  ),
+                  onDisconnect: () => notifier.disconnectCloudAccount(CloudProvider.googleDrive),
+                ),
+                const Divider(height: 1),
+                _CloudAccountTile(
+                  provider: CloudProvider.oneDrive,
+                  icon: Icons.cloud_outlined,
+                  account: oneDriveAccount,
+                  isActive: activeCloud?.provider == CloudProvider.oneDrive,
+                  busy: state.isConnectingCloud,
+                  onConnect: () => _connectProviderDialog(
+                    context,
+                    ref,
+                    CloudProvider.oneDrive,
+                    settings.microsoftClientId,
+                  ),
+                  onDisconnect: () => notifier.disconnectCloudAccount(CloudProvider.oneDrive),
+                ),
+                if (state.cloudAccounts.length > 1) ...[
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Active Move-to-Cloud destination',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 10),
+                        SegmentedButton<CloudProvider>(
+                          segments: const [
+                            ButtonSegment(
+                              value: CloudProvider.googleDrive,
+                              label: Text('Google Drive'),
+                            ),
+                            ButtonSegment(
+                              value: CloudProvider.oneDrive,
+                              label: Text('OneDrive'),
+                            ),
+                          ],
+                          selected: {activeCloud?.provider ?? CloudProvider.googleDrive},
+                          onSelectionChanged: (val) => notifier.setActiveCloudProvider(val.first),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.folder_copy_outlined),
+                  title: const Text('Cloud backup folder'),
+                  subtitle: Text(settings.cloudFolderName),
+                  trailing: const Icon(Icons.edit_outlined, size: 18),
+                  onTap: () => _editCloudFolderDialog(context, ref, settings),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  title: const Text('Move local file to bin after upload'),
+                  subtitle: const Text('Frees phone space automatically once upload succeeds'),
+                  value: settings.deleteLocalAfterCloudUpload,
+                  onChanged: (val) {
+                    notifier.updateSettings(settings.copyWith(deleteLocalAfterCloudUpload: val));
+                  },
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
@@ -210,12 +412,73 @@ class SettingsScreen extends ConsumerWidget {
             child: ListTile(
               title: const Text('SwipeClean v1.0.0'),
               subtitle: Text(
-                '100% offline Android 15 storage cleaner · Lifetime freed: ${formatBytes(state.stats.totalFreedBytes)} across ${state.stats.totalDeletedCount} files',
+                'Offline-first Android 15 cleaner with optional cloud backup · Lifetime freed: ${formatBytes(state.stats.totalFreedBytes)} across ${state.stats.totalDeletedCount} files',
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CloudAccountTile extends StatelessWidget {
+  const _CloudAccountTile({
+    required this.provider,
+    required this.icon,
+    required this.account,
+    required this.isActive,
+    required this.busy,
+    required this.onConnect,
+    required this.onDisconnect,
+  });
+
+  final CloudProvider provider;
+  final IconData icon;
+  final CloudAccount? account;
+  final bool isActive;
+  final bool busy;
+  final VoidCallback onConnect;
+  final VoidCallback onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = account != null;
+    return ListTile(
+      leading: Icon(
+        icon,
+        color: connected ? AppTheme.cobalt : Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+      title: Row(
+        children: [
+          Flexible(child: Text(provider.label)),
+          if (connected && isActive) ...[
+            const SizedBox(width: 8),
+            const Text(
+              'Active',
+              style: TextStyle(
+                color: AppTheme.emerald,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        connected
+            ? account!.email
+            : 'Optional — connect to enable Move to Cloud',
+      ),
+      trailing: connected
+          ? TextButton(
+              onPressed: busy ? null : onDisconnect,
+              child: const Text('Disconnect'),
+            )
+          : FilledButton.tonal(
+              onPressed: busy ? null : onConnect,
+              child: const Text('Connect'),
+            ),
     );
   }
 }

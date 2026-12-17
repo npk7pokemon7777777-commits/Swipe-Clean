@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
+  CloudUpload,
   FileText,
   Maximize2,
   Pause,
@@ -29,11 +30,14 @@ interface SwipeDeckViewProps {
   sourceFiles: ScannedFile[];
   keptIds: Set<string>;
   pendingIds: Set<string>;
+  cloudIds: Set<string>;
+  activeCloudLabel: string | null;
   defaultSort: SortOption;
   onSwipe: (file: ScannedFile, action: SwipeAction) => void;
   onUndo: (item: SwipeHistoryItem) => void;
   onBack: () => void;
   onOpenReview: () => void;
+  onOpenSettings: () => void;
 }
 
 const SIZE_FILTER_OPTIONS: { key: SizeFilterKey; label: string; minBytes: number }[] = [
@@ -49,11 +53,14 @@ export function SwipeDeckView({
   sourceFiles,
   keptIds,
   pendingIds,
+  cloudIds,
+  activeCloudLabel,
   defaultSort,
   onSwipe,
   onUndo,
   onBack,
   onOpenReview,
+  onOpenSettings,
 }: SwipeDeckViewProps) {
   const [sort, setSort] = useState<SortOption>(defaultSort);
   const [sizeFilter, setSizeFilter] = useState<SizeFilterKey>('all');
@@ -63,6 +70,7 @@ export function SwipeDeckView({
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [cloudPromptOpen, setCloudPromptOpen] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
@@ -78,6 +86,7 @@ export function SwipeDeckView({
   const deck = filterAndSortDeck(sourceFiles, {
     keptIds,
     pendingIds,
+    cloudIds,
     sessionSkippedIds,
     sort,
     minSizeBytes: minBytes,
@@ -87,9 +96,10 @@ export function SwipeDeckView({
   const nextFile = deck[1] ?? null;
 
   const reviewedCount = sourceFiles.filter(
-    (f) => keptIds.has(f.id) || pendingIds.has(f.id) || sessionSkippedIds.has(f.id),
+    (f) => keptIds.has(f.id) || pendingIds.has(f.id) || cloudIds.has(f.id) || sessionSkippedIds.has(f.id),
   ).length;
   const progressPct = sourceFiles.length === 0 ? 0 : Math.round((reviewedCount / sourceFiles.length) * 100);
+  const totalReviewCount = pendingIds.size + cloudIds.size;
 
   useEffect(() => {
     setVideoPlaying(false);
@@ -117,6 +127,15 @@ export function SwipeDeckView({
     onSwipe(currentFile, action);
   };
 
+  const handleMoveToCloudClick = () => {
+    if (!currentFile) return;
+    if (!activeCloudLabel) {
+      setCloudPromptOpen(true);
+      return;
+    }
+    commitSwipe('cloud');
+  };
+
   const handleUndoClick = () => {
     if (undoStack.length === 0) return;
     const last = undoStack[undoStack.length - 1];
@@ -133,7 +152,7 @@ export function SwipeDeckView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (previewOpen || !currentFile) return;
+      if (previewOpen || cloudPromptOpen || !currentFile) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         commitSwipe('keep');
@@ -185,7 +204,7 @@ export function SwipeDeckView({
     -dragOffset.y > Math.abs(dragOffset.x) ? Math.max(0, Math.min(1, -dragOffset.y / 85)) : 0;
 
   const sessionQueuedBytes = undoStack
-    .filter((i) => i.action === 'delete')
+    .filter((i) => i.action === 'delete' || i.action === 'cloud')
     .reduce((sum, i) => sum + i.file.sizeBytes, 0);
 
   return (
@@ -231,7 +250,7 @@ export function SwipeDeckView({
             onClick={onOpenReview}
             className="min-h-[44px] px-3 sm:px-4 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap tabular-nums"
           >
-            Review ({pendingIds.size})
+            Review ({totalReviewCount})
           </button>
         </div>
       </div>
@@ -444,9 +463,55 @@ export function SwipeDeckView({
               <span className="text-[11px] font-semibold text-emerald-500">Keep</span>
             </button>
           </div>
-          <p className="hidden sm:block mt-3 text-xs text-slate-500 dark:text-slate-400">
+
+          <button
+            type="button"
+            onClick={handleMoveToCloudClick}
+            className="mt-3 w-full max-w-md min-h-[46px] px-4 rounded-xl border border-sky-500/45 bg-sky-500/10 hover:bg-sky-500/15 text-sky-600 dark:text-sky-400 text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+          >
+            <CloudUpload className="w-4 h-4" />
+            {activeCloudLabel ? `Move to ${activeCloudLabel}` : 'Move to Cloud'}
+          </button>
+
+          <p className="hidden sm:block mt-2.5 text-xs text-slate-500 dark:text-slate-400">
             Drag card or use arrow keys (Left = Delete · Up = Skip · Right = Keep)
           </p>
+        </div>
+      )}
+
+      {/* Prompt when Move to Cloud clicked without connected account */}
+      {cloudPromptOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="No cloud drive connected"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#131922] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl">
+            <h3 className="text-lg font-bold mb-2">No cloud drive connected</h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
+              Connect Google Drive or Microsoft OneDrive in Settings (optional) before moving files to the cloud.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCloudPromptOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudPromptOpen(false);
+                  onOpenSettings();
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold"
+              >
+                Open Settings
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -1,9 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../data/cloud/cloud_auth_service.dart';
+import '../../data/cloud/cloud_upload_service.dart';
 import '../../data/database/app_database.dart';
 import '../../data/platform/storage_channel.dart';
 import '../../data/repositories/file_scanner_repository.dart';
 import '../../domain/logic/deck_queue_logic.dart';
 import '../../domain/logic/month_grouper.dart';
+import '../../domain/models/cloud_account.dart';
 import '../../domain/models/scanned_file.dart';
 
 final storageChannelProvider = Provider<StorageChannel>((ref) => StorageChannel());
@@ -14,6 +17,14 @@ final repositoryProvider = Provider<FileScannerRepository>((ref) {
     channel: ref.watch(storageChannelProvider),
     db: ref.watch(appDatabaseProvider),
   );
+});
+
+final cloudAuthServiceProvider = Provider<CloudAuthService>((ref) {
+  return CloudAuthService(ref.watch(storageChannelProvider));
+});
+
+final cloudUploadServiceProvider = Provider<CloudUploadService>((ref) {
+  return CloudUploadService(ref.watch(storageChannelProvider));
 });
 
 class SwipeCleanState {
@@ -27,6 +38,12 @@ class SwipeCleanState {
     this.allFiles = const [],
     this.keptIds = const {},
     this.pendingQueue = const [],
+    this.cloudQueue = const [],
+    this.cloudAccounts = const [],
+    this.isConnectingCloud = false,
+    this.isUploadingCloud = false,
+    this.cloudUploadCompleted = 0,
+    this.cloudUploadTotal = 0,
     this.recycleBin = const [],
     this.duplicateGroups = const [],
     this.isScanningDuplicates = false,
@@ -43,6 +60,12 @@ class SwipeCleanState {
   final List<ScannedFile> allFiles;
   final Set<String> keptIds;
   final List<ScannedFile> pendingQueue;
+  final List<ScannedFile> cloudQueue;
+  final List<CloudAccount> cloudAccounts;
+  final bool isConnectingCloud;
+  final bool isUploadingCloud;
+  final int cloudUploadCompleted;
+  final int cloudUploadTotal;
   final List<RecycleBinEntry> recycleBin;
   final List<DuplicateGroup> duplicateGroups;
   final bool isScanningDuplicates;
@@ -51,6 +74,27 @@ class SwipeCleanState {
 
   Set<String> get pendingIds => pendingQueue.map((e) => e.id).toSet();
   int get pendingBytes => pendingQueue.fold<int>(0, (sum, f) => sum + f.sizeBytes);
+
+  Set<String> get cloudIds => cloudQueue.map((e) => e.id).toSet();
+  int get cloudBytes => cloudQueue.fold<int>(0, (sum, f) => sum + f.sizeBytes);
+
+  CloudAccount? accountFor(CloudProvider provider) {
+    for (final acct in cloudAccounts) {
+      if (acct.provider == provider) return acct;
+    }
+    return null;
+  }
+
+  CloudAccount? get activeCloudAccount {
+    if (cloudAccounts.isEmpty) return null;
+    final preferred = settings.activeCloudProviderName;
+    if (preferred != null) {
+      for (final acct in cloudAccounts) {
+        if (acct.provider.name == preferred) return acct;
+      }
+    }
+    return cloudAccounts.first;
+  }
 
   SwipeCleanState copyWith({
     bool? isInitialized,
@@ -63,6 +107,12 @@ class SwipeCleanState {
     List<ScannedFile>? allFiles,
     Set<String>? keptIds,
     List<ScannedFile>? pendingQueue,
+    List<ScannedFile>? cloudQueue,
+    List<CloudAccount>? cloudAccounts,
+    bool? isConnectingCloud,
+    bool? isUploadingCloud,
+    int? cloudUploadCompleted,
+    int? cloudUploadTotal,
     List<RecycleBinEntry>? recycleBin,
     List<DuplicateGroup>? duplicateGroups,
     bool? isScanningDuplicates,
@@ -79,6 +129,12 @@ class SwipeCleanState {
       allFiles: allFiles ?? this.allFiles,
       keptIds: keptIds ?? this.keptIds,
       pendingQueue: pendingQueue ?? this.pendingQueue,
+      cloudQueue: cloudQueue ?? this.cloudQueue,
+      cloudAccounts: cloudAccounts ?? this.cloudAccounts,
+      isConnectingCloud: isConnectingCloud ?? this.isConnectingCloud,
+      isUploadingCloud: isUploadingCloud ?? this.isUploadingCloud,
+      cloudUploadCompleted: cloudUploadCompleted ?? this.cloudUploadCompleted,
+      cloudUploadTotal: cloudUploadTotal ?? this.cloudUploadTotal,
       recycleBin: recycleBin ?? this.recycleBin,
       duplicateGroups: duplicateGroups ?? this.duplicateGroups,
       isScanningDuplicates: isScanningDuplicates ?? this.isScanningDuplicates,
@@ -89,11 +145,19 @@ class SwipeCleanState {
 }
 
 class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
-  SwipeCleanNotifier(this._repo, this._channel, this._db) : super(const SwipeCleanState());
+  SwipeCleanNotifier(
+    this._repo,
+    this._channel,
+    this._db,
+    this._cloudAuth,
+    this._cloudUpload,
+  ) : super(const SwipeCleanState());
 
   final FileScannerRepository _repo;
   final StorageChannel _channel;
   final AppDatabase _db;
+  final CloudAuthService _cloudAuth;
+  final CloudUploadService _cloudUpload;
 
   Future<void> initialize() async {
     final settings = await _db.getSettings();
@@ -101,6 +165,8 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
 
     final kept = await _db.getKeptFileIds();
     final pending = await _db.getPendingQueue();
+    final cloudQ = await _db.getCloudQueue();
+    final accounts = await _db.getCloudAccounts();
     final bin = await _db.getRecycleBinEntries();
     final stats = await _db.getStats();
     final perms = await _channel.checkPermissions();
@@ -111,6 +177,8 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
       settings: settings,
       keptIds: kept,
       pendingQueue: pending,
+      cloudQueue: cloudQ,
+      cloudAccounts: accounts,
       recycleBin: bin,
       stats: stats,
       permissions: perms,
@@ -265,12 +333,166 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
     state = state.copyWith(keptIds: const {});
   }
 
+  Future<void> connectCloudAccount(CloudProvider provider, String clientId) async {
+    if (state.isConnectingCloud) return;
+    state = state.copyWith(isConnectingCloud: true, clearError: true);
+    try {
+      final updatedSettings = provider == CloudProvider.googleDrive
+          ? state.settings.copyWith(googleClientId: clientId.trim())
+          : state.settings.copyWith(microsoftClientId: clientId.trim());
+      await _db.saveSettings(updatedSettings);
+      state = state.copyWith(settings: updatedSettings);
+
+      final account = await _cloudAuth.signIn(provider: provider, clientId: clientId);
+      await _db.upsertCloudAccount(account);
+      final accounts = await _db.getCloudAccounts();
+
+      final hasActivePreferred = state.settings.activeCloudProviderName != null &&
+          accounts.any((a) => a.provider.name == state.settings.activeCloudProviderName);
+      final nextSettings = hasActivePreferred
+          ? updatedSettings
+          : updatedSettings.copyWith(activeCloudProviderName: provider.name);
+      await _db.saveSettings(nextSettings);
+
+      state = state.copyWith(
+        isConnectingCloud: false,
+        cloudAccounts: accounts,
+        settings: nextSettings,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isConnectingCloud: false,
+        errorMessage: 'Cloud sign-in failed: $e',
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> disconnectCloudAccount(CloudProvider provider) async {
+    await _db.deleteCloudAccount(provider);
+    final accounts = await _db.getCloudAccounts();
+    var nextSettings = state.settings;
+    if (state.settings.activeCloudProviderName == provider.name) {
+      nextSettings = accounts.isEmpty
+          ? state.settings.copyWith(clearActiveCloudProvider: true)
+          : state.settings.copyWith(activeCloudProviderName: accounts.first.provider.name);
+      await _db.saveSettings(nextSettings);
+    }
+    state = state.copyWith(cloudAccounts: accounts, settings: nextSettings);
+  }
+
+  Future<void> setActiveCloudProvider(CloudProvider provider) async {
+    final next = state.settings.copyWith(activeCloudProviderName: provider.name);
+    await _db.saveSettings(next);
+    state = state.copyWith(settings: next);
+  }
+
+  Future<void> queueForCloud(ScannedFile file) async {
+    await _db.addToCloudQueue(file);
+    final cloudQ = await _db.getCloudQueue();
+    state = state.copyWith(cloudQueue: cloudQ);
+  }
+
+  Future<void> removeFromCloudQueue(List<String> ids) async {
+    await _db.removeFromCloudQueue(ids);
+    final cloudQ = await _db.getCloudQueue();
+    state = state.copyWith(cloudQueue: cloudQ);
+  }
+
+  Future<(int uploadedCount, String? error)> uploadCloudQueueFiles(
+    List<ScannedFile> files,
+  ) async {
+    if (files.isEmpty || state.isUploadingCloud) return (0, null);
+    var account = state.activeCloudAccount;
+    if (account == null) {
+      return (0, 'No cloud account connected.');
+    }
+
+    state = state.copyWith(
+      isUploadingCloud: true,
+      cloudUploadCompleted: 0,
+      cloudUploadTotal: files.length,
+      clearError: true,
+    );
+
+    final uploadedFiles = <ScannedFile>[];
+    String? lastError;
+
+    try {
+      account = await _cloudAuth.ensureValidToken(account);
+      await _db.upsertCloudAccount(account);
+
+      for (var i = 0; i < files.length; i++) {
+        final file = files[i];
+        final res = await _cloudUpload.uploadFile(
+          account: account,
+          file: file,
+          targetFolderName: state.settings.cloudFolderName,
+        );
+        if (res.success) {
+          uploadedFiles.add(file);
+        } else {
+          lastError = res.errorMessage ?? 'Upload failed for ${file.name}';
+        }
+        state = state.copyWith(cloudUploadCompleted: i + 1);
+      }
+
+      if (uploadedFiles.isNotEmpty) {
+        final uploadedIds = uploadedFiles.map((f) => f.id).toList();
+        await _db.removeFromCloudQueue(uploadedIds);
+
+        if (state.settings.deleteLocalAfterCloudUpload) {
+          await _repo.confirmDeleteFiles(
+            uploadedFiles,
+            retentionDays: state.settings.binRetentionDays,
+          );
+          final deletedSet = uploadedIds.toSet();
+          final remaining = state.allFiles.where((f) => !deletedSet.contains(f.id)).toList();
+          final bin = await _db.getRecycleBinEntries();
+          final stats = await _db.getStats();
+          final storage = await _channel.getStorageOverview();
+          state = state.copyWith(
+            allFiles: remaining,
+            recycleBin: bin,
+            stats: stats,
+            storageOverview: storage,
+          );
+        } else {
+          for (final file in uploadedFiles) {
+            await _db.markFileKept(file);
+          }
+          final kept = await _db.getKeptFileIds();
+          state = state.copyWith(keptIds: kept);
+        }
+      }
+
+      final updatedAccounts = await _db.getCloudAccounts();
+      final updatedCloudQ = await _db.getCloudQueue();
+      state = state.copyWith(
+        isUploadingCloud: false,
+        cloudAccounts: updatedAccounts,
+        cloudQueue: updatedCloudQ,
+        errorMessage: lastError,
+      );
+      return (uploadedFiles.length, lastError);
+    } catch (e) {
+      final msg = '$e';
+      state = state.copyWith(isUploadingCloud: false, errorMessage: msg);
+      return (uploadedFiles.length, msg);
+    }
+  }
+
   Future<void> scanDuplicates() async {
     if (state.isScanningDuplicates || state.allFiles.isEmpty) return;
     state = state.copyWith(isScanningDuplicates: true);
     try {
       final available = state.allFiles
-          .where((f) => !state.keptIds.contains(f.id) && !state.pendingIds.contains(f.id))
+          .where(
+            (f) =>
+                !state.keptIds.contains(f.id) &&
+                !state.pendingIds.contains(f.id) &&
+                !state.cloudIds.contains(f.id),
+          )
           .toList();
       final groups = await _repo.findAllDuplicatesAndSimilar(available);
       state = state.copyWith(duplicateGroups: groups, isScanningDuplicates: false);
@@ -308,15 +530,20 @@ final swipeCleanProvider = StateNotifierProvider<SwipeCleanNotifier, SwipeCleanS
     ref.watch(repositoryProvider),
     ref.watch(storageChannelProvider),
     ref.watch(appDatabaseProvider),
+    ref.watch(cloudAuthServiceProvider),
+    ref.watch(cloudUploadServiceProvider),
   );
 });
 
 final mediaGroupsProvider = Provider<List<FileGroup>>((ref) {
   final s = ref.watch(swipeCleanProvider);
   final pending = s.pendingIds;
+  final cloud = s.cloudIds;
   return MediaCategory.values.map((cat) {
     final files = s.allFiles.where((f) => f.category == cat).toList();
-    final reviewed = files.where((f) => s.keptIds.contains(f.id) || pending.contains(f.id)).length;
+    final reviewed = files
+        .where((f) => s.keptIds.contains(f.id) || pending.contains(f.id) || cloud.contains(f.id))
+        .length;
     final totalSize = files.fold<int>(0, (sum, f) => sum + f.sizeBytes);
     return FileGroup(
       id: 'media_${cat.name}',
@@ -333,9 +560,12 @@ final mediaGroupsProvider = Provider<List<FileGroup>>((ref) {
 final appGroupsProvider = Provider<List<FileGroup>>((ref) {
   final s = ref.watch(swipeCleanProvider);
   final pending = s.pendingIds;
+  final cloud = s.cloudIds;
   return AppSource.values.map((src) {
     final files = s.allFiles.where((f) => f.appSource == src).toList();
-    final reviewed = files.where((f) => s.keptIds.contains(f.id) || pending.contains(f.id)).length;
+    final reviewed = files
+        .where((f) => s.keptIds.contains(f.id) || pending.contains(f.id) || cloud.contains(f.id))
+        .length;
     final totalSize = files.fold<int>(0, (sum, f) => sum + f.sizeBytes);
     return FileGroup(
       id: 'app_${src.name}',
@@ -353,10 +583,11 @@ final appGroupsProvider = Provider<List<FileGroup>>((ref) {
 final monthGroupsProvider = Provider<List<FileGroup>>((ref) {
   final s = ref.watch(swipeCleanProvider);
   final pending = s.pendingIds;
+  final cloud = s.cloudIds;
   final buckets = MonthGrouper.groupByMonth(s.allFiles);
   return buckets.map((bucket) {
     final reviewed = bucket.files
-        .where((f) => s.keptIds.contains(f.id) || pending.contains(f.id))
+        .where((f) => s.keptIds.contains(f.id) || pending.contains(f.id) || cloud.contains(f.id))
         .length;
     return FileGroup(
       id: 'month_${bucket.key}',
@@ -374,6 +605,7 @@ List<ScannedFile> buildDeckItems({
   required List<ScannedFile> sourceFiles,
   required Set<String> keptIds,
   required Set<String> pendingIds,
+  Set<String> cloudIds = const {},
   required SortOption sort,
   required int minSizeBytes,
 }) {
@@ -381,6 +613,7 @@ List<ScannedFile> buildDeckItems({
     sourceFiles,
     keptIds: keptIds,
     pendingDeleteIds: pendingIds,
+    cloudQueueIds: cloudIds,
     sort: sort,
     minSizeBytes: minSizeBytes,
   );

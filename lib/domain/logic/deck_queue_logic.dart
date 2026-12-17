@@ -19,6 +19,7 @@ class DeckState {
     required this.keptIds,
     required this.pendingDeleteIds,
     required this.skippedIds,
+    this.cloudQueueIds = const {},
     required this.undoStack,
     required this.sessionFreedPotentialBytes,
   });
@@ -28,6 +29,7 @@ class DeckState {
   final Set<String> keptIds;
   final Set<String> pendingDeleteIds;
   final Set<String> skippedIds;
+  final Set<String> cloudQueueIds;
   final List<DeckSwipeHistoryItem> undoStack;
   final int sessionFreedPotentialBytes;
 
@@ -43,6 +45,7 @@ class DeckState {
     Set<String>? keptIds,
     Set<String>? pendingDeleteIds,
     Set<String>? skippedIds,
+    Set<String>? cloudQueueIds,
     List<DeckSwipeHistoryItem>? undoStack,
     int? sessionFreedPotentialBytes,
   }) {
@@ -52,6 +55,7 @@ class DeckState {
       keptIds: keptIds ?? this.keptIds,
       pendingDeleteIds: pendingDeleteIds ?? this.pendingDeleteIds,
       skippedIds: skippedIds ?? this.skippedIds,
+      cloudQueueIds: cloudQueueIds ?? this.cloudQueueIds,
       undoStack: undoStack ?? this.undoStack,
       sessionFreedPotentialBytes: sessionFreedPotentialBytes ?? this.sessionFreedPotentialBytes,
     );
@@ -63,12 +67,14 @@ class DeckQueueLogic {
     List<ScannedFile> files, {
     required Set<String> keptIds,
     required Set<String> pendingDeleteIds,
+    Set<String> cloudQueueIds = const {},
     required SortOption sort,
     required int minSizeBytes,
   }) {
     final filtered = files.where((f) {
       if (keptIds.contains(f.id)) return false;
       if (pendingDeleteIds.contains(f.id)) return false;
+      if (cloudQueueIds.contains(f.id)) return false;
       if (minSizeBytes > 0 && f.sizeBytes < minSizeBytes) return false;
       return true;
     }).toList();
@@ -98,6 +104,7 @@ class DeckQueueLogic {
     final nextKept = Set<String>.from(state.keptIds);
     final nextDelete = Set<String>.from(state.pendingDeleteIds);
     final nextSkipped = Set<String>.from(state.skippedIds);
+    final nextCloud = Set<String>.from(state.cloudQueueIds);
     var freedPotential = state.sessionFreedPotentialBytes;
 
     switch (action) {
@@ -108,6 +115,9 @@ class DeckQueueLogic {
         freedPotential += current.sizeBytes;
       case SwipeAction.skip:
         nextSkipped.add(current.id);
+      case SwipeAction.moveToCloud:
+        nextCloud.add(current.id);
+        freedPotential += current.sizeBytes;
     }
 
     final historyItem = DeckSwipeHistoryItem(
@@ -121,6 +131,7 @@ class DeckQueueLogic {
       keptIds: nextKept,
       pendingDeleteIds: nextDelete,
       skippedIds: nextSkipped,
+      cloudQueueIds: nextCloud,
       undoStack: [...state.undoStack, historyItem],
       sessionFreedPotentialBytes: freedPotential,
     );
@@ -134,6 +145,7 @@ class DeckQueueLogic {
     final nextKept = Set<String>.from(state.keptIds);
     final nextDelete = Set<String>.from(state.pendingDeleteIds);
     final nextSkipped = Set<String>.from(state.skippedIds);
+    final nextCloud = Set<String>.from(state.cloudQueueIds);
     var freedPotential = state.sessionFreedPotentialBytes;
 
     switch (last.action) {
@@ -144,6 +156,9 @@ class DeckQueueLogic {
         freedPotential = (freedPotential - last.file.sizeBytes).clamp(0, 1 << 62);
       case SwipeAction.skip:
         nextSkipped.remove(last.file.id);
+      case SwipeAction.moveToCloud:
+        nextCloud.remove(last.file.id);
+        freedPotential = (freedPotential - last.file.sizeBytes).clamp(0, 1 << 62);
     }
 
     return state.copyWith(
@@ -151,6 +166,7 @@ class DeckQueueLogic {
       keptIds: nextKept,
       pendingDeleteIds: nextDelete,
       skippedIds: nextSkipped,
+      cloudQueueIds: nextCloud,
       undoStack: nextStack,
       sessionFreedPotentialBytes: freedPotential,
     );

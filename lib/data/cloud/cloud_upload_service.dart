@@ -1,0 +1,252 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import '../../domain/models/cloud_account.dart';
+import '../../domain/models/scanned_file.dart';
+import '../platform/storage_channel.dart';
+
+class CloudUploadService {
+  CloudUploadService(this._channel);
+
+  final StorageChannel _channel;
+  static const int _chunkSize = 1024 * 1024 * 2; // 2 MB chunks (320 KB aligned for OneDrive)
+
+  Future<CloudUploadResult> uploadFile({
+    required CloudAccount account,
+    required ScannedFile file,
+    required String targetFolderName,
+  }) async {
+    try {
+      if (account.provider == CloudProvider.googleDrive) {
+        final id = await _uploadToGoogleDrive(
+          token: account.accessToken,
+          file: file,
+          folderName: targetFolderName,
+        );
+        return CloudUploadResult(success: true, remoteFileId: id);
+      } else {
+        final id = await _uploadToOneDrive(
+          token: account.accessToken,
+          file: file,
+          folderName: targetFolderName,
+        );
+        return CloudUploadResult(success: true, remoteFileId: id);
+      }
+    } catch (e) {
+      return CloudUploadResult(success: false, errorMessage: '$e');
+    }
+  }
+
+  Future<Uint8List?> _readFileChunk(ScannedFile file, int offset, int length) async {
+    if (file.path.isNotEmpty) {
+      final f = File(file.path);
+      if (await f.exists()) {
+        final raf = await f.open();
+        try {
+          await raf.setPosition(offset);
+          final bytes = await raf.read(length);
+          return bytes;
+        } finally {
+          await raf.close();
+        }
+      }
+    }
+    if (file.contentUri != null) {
+      return _channel.readContentUriRange(
+        uri: file.contentUri!,
+        offset: offset,
+        length: length,
+      );
+    }
+    return null;
+  }
+
+  Future<String> _ensureGoogleDriveFolder(String token, String folderName) async {
+    final client = HttpClient();
+    try {
+      final escaped = folderName.replaceAll("'", "\\'");
+      final queryUri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+        'q': "mimeType='application/vnd.google-apps.folder' and name='$escaped' and trashed=false",
+        'fields': 'files(id,name)',
+        'spaces': 'drive',
+      });
+      final listReq = await client.getUrl(queryUri);
+      listReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final listRes = await listReq.close();
+      final listText = await listRes.transform(utf8.decoder).join();
+      if (listRes.statusCode >= 200 && listRes.statusCode < 300) {
+        final parsed = jsonDecode(listText) as Map<String, Object?>;
+        final files = parsed['files'] as List<Object?>? ?? const [];
+        if (files.isNotEmpty && files.first is Map<String, Object?>) {
+          final id = (files.first as Map<String, Object?>)['id'] as String?;
+          if (id != null && id.isNotEmpty) return id;
+        }
+      }
+
+      final createReq = await client.postUrl(
+        Uri.parse('https://www.googleapis.com/drive/v3/files'),
+      );
+      createReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      createReq.headers.contentType = ContentType.json;
+      createReq.write(jsonEncode({
+        'name': folderName,
+        'mimeType': 'application/vnd.google-apps.folder',
+      }));
+      final createRes = await createReq.close();
+      final createText = await createRes.transform(utf8.decoder).join();
+      if (createRes.statusCode < 200 || createRes.statusCode >= 300) {
+        throw StateError('Google Drive folder error (${createRes.statusCode}): $createText');
+      }
+      final created = jsonDecode(createText) as Map<String, Object?>;
+      return created['id'] as String? ?? '';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String> _uploadToGoogleDrive({
+    required String token,
+    required ScannedFile file,
+    required String folderName,
+  }) async {
+    final folderId = await _ensureGoogleDriveFolder(token, folderName);
+    final totalSize = file.sizeBytes;
+    if (totalSize <= 0) {
+      throw StateError('Cannot upload empty file ${file.name}.');
+    }
+
+    final client = HttpClient();
+    try {
+      final initUri = Uri.parse(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+      );
+      final initReq = await client.postUrl(initUri);
+      initReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      initReq.headers.contentType = ContentType.json;
+      initReq.headers.set('X-Upload-Content-Type', file.mimeType);
+      initReq.headers.set('X-Upload-Content-Length', totalSize.toString());
+      initReq.write(jsonEncode({
+        'name': file.name,
+        if (folderId.isNotEmpty) 'parents': [folderId],
+      }));
+      final initRes = await initReq.close();
+      await initRes.drain<void>();
+      if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
+        throw StateError('Drive upload init failed (${initRes.statusCode})');
+      }
+      final sessionLocation = initRes.headers.value(HttpHeaders.locationHeader);
+      if (sessionLocation == null || sessionLocation.isEmpty) {
+        throw StateError('Missing Google Drive resumable upload session URI.');
+      }
+
+      final sessionUri = Uri.parse(sessionLocation);
+      var offset = 0;
+      String? createdId;
+      while (offset < totalSize) {
+        final remaining = totalSize - offset;
+        final len = remaining < _chunkSize ? remaining : _chunkSize;
+        final chunk = await _readFileChunk(file, offset, len);
+        if (chunk == null || chunk.isEmpty) {
+          throw StateError('Could not read local file bytes for ${file.name}.');
+        }
+
+        final putReq = await client.putUrl(sessionUri);
+        putReq.headers.set(HttpHeaders.contentLengthHeader, chunk.length.toString());
+        putReq.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $offset-${offset + chunk.length - 1}/$totalSize',
+        );
+        putReq.add(chunk);
+        final putRes = await putReq.close();
+        final body = await putRes.transform(utf8.decoder).join();
+
+        if (putRes.statusCode == 200 || putRes.statusCode == 201) {
+          final jsonMap = jsonDecode(body) as Map<String, Object?>;
+          createdId = jsonMap['id'] as String? ?? '';
+          break;
+        }
+        if (putRes.statusCode != 308) {
+          throw StateError('Drive chunk upload failed (${putRes.statusCode}): $body');
+        }
+        offset += chunk.length;
+      }
+
+      return createdId ?? '';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String> _uploadToOneDrive({
+    required String token,
+    required ScannedFile file,
+    required String folderName,
+  }) async {
+    final totalSize = file.sizeBytes;
+    if (totalSize <= 0) {
+      throw StateError('Cannot upload empty file ${file.name}.');
+    }
+
+    final cleanFolder = Uri.encodeComponent(folderName);
+    final cleanName = Uri.encodeComponent(file.name);
+    final sessionUri = Uri.parse(
+      'https://graph.microsoft.com/v1.0/me/drive/root:/$cleanFolder/$cleanName:/createUploadSession',
+    );
+
+    final client = HttpClient();
+    try {
+      final initReq = await client.postUrl(sessionUri);
+      initReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      initReq.headers.contentType = ContentType.json;
+      initReq.write(jsonEncode({
+        'item': {'@microsoft.graph.conflictBehavior': 'rename'},
+      }));
+      final initRes = await initReq.close();
+      final initText = await initRes.transform(utf8.decoder).join();
+      if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
+        throw StateError('OneDrive session failed (${initRes.statusCode}): $initText');
+      }
+      final initJson = jsonDecode(initText) as Map<String, Object?>;
+      final uploadUrl = initJson['uploadUrl'] as String? ?? '';
+      if (uploadUrl.isEmpty) {
+        throw StateError('Missing OneDrive uploadUrl.');
+      }
+
+      final targetUri = Uri.parse(uploadUrl);
+      var offset = 0;
+      String? createdId;
+      while (offset < totalSize) {
+        final remaining = totalSize - offset;
+        final len = remaining < _chunkSize ? remaining : _chunkSize;
+        final chunk = await _readFileChunk(file, offset, len);
+        if (chunk == null || chunk.isEmpty) {
+          throw StateError('Could not read local file bytes for ${file.name}.');
+        }
+
+        final putReq = await client.putUrl(targetUri);
+        putReq.headers.set(HttpHeaders.contentLengthHeader, chunk.length.toString());
+        putReq.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $offset-${offset + chunk.length - 1}/$totalSize',
+        );
+        putReq.add(chunk);
+        final putRes = await putReq.close();
+        final body = await putRes.transform(utf8.decoder).join();
+
+        if (putRes.statusCode == 200 || putRes.statusCode == 201) {
+          final jsonMap = jsonDecode(body) as Map<String, Object?>;
+          createdId = jsonMap['id'] as String? ?? '';
+          break;
+        }
+        if (putRes.statusCode != 202) {
+          throw StateError('OneDrive chunk upload failed (${putRes.statusCode}): $body');
+        }
+        offset += chunk.length;
+      }
+
+      return createdId ?? '';
+    } finally {
+      client.close(force: true);
+    }
+  }
+}

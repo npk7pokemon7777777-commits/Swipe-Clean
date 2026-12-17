@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
+import '../../domain/models/cloud_account.dart';
 import '../../domain/models/scanned_file.dart';
 
 class AppDatabase {
@@ -15,7 +16,7 @@ class AppDatabase {
     final dbPath = p.join(dbDir, 'swipeclean.db');
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE kept_files (
@@ -41,6 +42,37 @@ class AppDatabase {
             bucket_name TEXT NOT NULL DEFAULT '',
             is_media_store INTEGER NOT NULL DEFAULT 1,
             queued_at_ms INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE cloud_queue (
+            id TEXT PRIMARY KEY,
+            content_uri TEXT,
+            path TEXT NOT NULL,
+            name TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            date_modified_ms INTEGER NOT NULL,
+            mime_type TEXT NOT NULL,
+            category TEXT NOT NULL,
+            app_source TEXT NOT NULL,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            bucket_name TEXT NOT NULL DEFAULT '',
+            is_media_store INTEGER NOT NULL DEFAULT 1,
+            queued_at_ms INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE cloud_accounts (
+            provider TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            access_token TEXT NOT NULL,
+            refresh_token TEXT NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            client_id TEXT NOT NULL,
+            connected_at_ms INTEGER NOT NULL
           )
         ''');
         await db.execute('''
@@ -79,7 +111,12 @@ class AppDatabase {
             default_sort TEXT NOT NULL DEFAULT 'largestFirst',
             bin_retention_days INTEGER NOT NULL DEFAULT 30,
             haptics_enabled INTEGER NOT NULL DEFAULT 1,
-            onboarding_completed INTEGER NOT NULL DEFAULT 0
+            onboarding_completed INTEGER NOT NULL DEFAULT 0,
+            active_cloud_provider TEXT,
+            cloud_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup',
+            delete_local_after_cloud INTEGER NOT NULL DEFAULT 1,
+            google_client_id TEXT NOT NULL DEFAULT '',
+            microsoft_client_id TEXT NOT NULL DEFAULT ''
           )
         ''');
         await db.insert('settings', {
@@ -89,7 +126,60 @@ class AppDatabase {
           'bin_retention_days': 30,
           'haptics_enabled': 1,
           'onboarding_completed': 0,
+          'active_cloud_provider': null,
+          'cloud_folder_name': 'SwipeClean Backup',
+          'delete_local_after_cloud': 1,
+          'google_client_id': '',
+          'microsoft_client_id': '',
         });
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS cloud_queue (
+              id TEXT PRIMARY KEY,
+              content_uri TEXT,
+              path TEXT NOT NULL,
+              name TEXT NOT NULL,
+              size_bytes INTEGER NOT NULL,
+              date_modified_ms INTEGER NOT NULL,
+              mime_type TEXT NOT NULL,
+              category TEXT NOT NULL,
+              app_source TEXT NOT NULL,
+              width INTEGER NOT NULL DEFAULT 0,
+              height INTEGER NOT NULL DEFAULT 0,
+              duration_ms INTEGER NOT NULL DEFAULT 0,
+              bucket_name TEXT NOT NULL DEFAULT '',
+              is_media_store INTEGER NOT NULL DEFAULT 1,
+              queued_at_ms INTEGER NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS cloud_accounts (
+              provider TEXT PRIMARY KEY,
+              email TEXT NOT NULL,
+              display_name TEXT NOT NULL,
+              access_token TEXT NOT NULL,
+              refresh_token TEXT NOT NULL,
+              expires_at_ms INTEGER NOT NULL,
+              client_id TEXT NOT NULL,
+              connected_at_ms INTEGER NOT NULL
+            )
+          ''');
+          await db.execute("ALTER TABLE settings ADD COLUMN active_cloud_provider TEXT");
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN cloud_folder_name TEXT NOT NULL DEFAULT 'SwipeClean Backup'",
+          );
+          await db.execute(
+            'ALTER TABLE settings ADD COLUMN delete_local_after_cloud INTEGER NOT NULL DEFAULT 1',
+          );
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN google_client_id TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            "ALTER TABLE settings ADD COLUMN microsoft_client_id TEXT NOT NULL DEFAULT ''",
+          );
+        }
       },
     );
     return _db!;
@@ -244,6 +334,12 @@ class AppDatabase {
       binRetentionDays: (r['bin_retention_days'] as num?)?.toInt() ?? 30,
       hapticsEnabled: ((r['haptics_enabled'] as num?)?.toInt() ?? 1) == 1,
       onboardingCompleted: ((r['onboarding_completed'] as num?)?.toInt() ?? 0) == 1,
+      activeCloudProviderName: r['active_cloud_provider'] as String?,
+      cloudFolderName: r['cloud_folder_name'] as String? ?? 'SwipeClean Backup',
+      deleteLocalAfterCloudUpload:
+          ((r['delete_local_after_cloud'] as num?)?.toInt() ?? 1) == 1,
+      googleClientId: r['google_client_id'] as String? ?? '',
+      microsoftClientId: r['microsoft_client_id'] as String? ?? '',
     );
   }
 
@@ -257,8 +353,60 @@ class AppDatabase {
         'bin_retention_days': settings.binRetentionDays,
         'haptics_enabled': settings.hapticsEnabled ? 1 : 0,
         'onboarding_completed': settings.onboardingCompleted ? 1 : 0,
+        'active_cloud_provider': settings.activeCloudProviderName,
+        'cloud_folder_name': settings.cloudFolderName,
+        'delete_local_after_cloud': settings.deleteLocalAfterCloudUpload ? 1 : 0,
+        'google_client_id': settings.googleClientId,
+        'microsoft_client_id': settings.microsoftClientId,
       },
       where: 'id = 1',
     );
+  }
+
+  Future<List<CloudAccount>> getCloudAccounts() async {
+    final db = await database;
+    final rows = await db.query('cloud_accounts', orderBy: 'connected_at_ms DESC');
+    return rows.map(CloudAccount.fromMap).toList();
+  }
+
+  Future<void> upsertCloudAccount(CloudAccount account) async {
+    final db = await database;
+    await db.insert(
+      'cloud_accounts',
+      account.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteCloudAccount(CloudProvider provider) async {
+    final db = await database;
+    await db.delete('cloud_accounts', where: 'provider = ?', whereArgs: [provider.name]);
+  }
+
+  Future<List<ScannedFile>> getCloudQueue() async {
+    final db = await database;
+    final rows = await db.query('cloud_queue', orderBy: 'queued_at_ms DESC');
+    return rows.map(ScannedFile.fromMap).toList();
+  }
+
+  Future<void> addToCloudQueue(ScannedFile file) async {
+    final db = await database;
+    final map = file.toMap()
+      ..['queued_at_ms'] = DateTime.now().millisecondsSinceEpoch;
+    await db.insert(
+      'cloud_queue',
+      map,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> removeFromCloudQueue(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final id in ids) {
+      batch.delete('cloud_queue', where: 'id = ?', whereArgs: [id]);
+    }
+    await batch.commit(noResult: true);
   }
 }

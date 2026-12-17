@@ -77,4 +77,43 @@ void main() {
     expect(state.sessionFreedPotentialBytes, 0);
     expect(state.canUndo, false);
   });
+
+  test('moveToCloud queues file and undo restores it without marking kept or pending delete', () {
+    final files = [
+      makeFile('cloud1', 5000, 10),
+      makeFile('next2', 3000, 20),
+    ];
+
+    var state = DeckState(
+      items: files,
+      currentIndex: 0,
+      keptIds: const {},
+      pendingDeleteIds: const {},
+      skippedIds: const {},
+      cloudQueueIds: const {},
+      undoStack: const [],
+      sessionFreedPotentialBytes: 0,
+    );
+
+    state = DeckQueueLogic.applySwipe(state, SwipeAction.moveToCloud);
+    expect(state.cloudQueueIds, {'cloud1'});
+    expect(state.keptIds, isEmpty);
+    expect(state.pendingDeleteIds, isEmpty);
+    expect(state.currentFile?.id, 'next2');
+
+    final filtered = DeckQueueLogic.filterAndSort(
+      files,
+      keptIds: state.keptIds,
+      pendingDeleteIds: state.pendingDeleteIds,
+      cloudQueueIds: state.cloudQueueIds,
+      sort: SortOption.largestFirst,
+      minSizeBytes: 0,
+    );
+    expect(filtered.map((f) => f.id).toList(), ['next2']);
+
+    state = DeckQueueLogic.undoLastSwipe(state);
+    expect(state.cloudQueueIds, isEmpty);
+    expect(state.currentFile?.id, 'cloud1');
+    expect(state.sessionFreedPotentialBytes, 0);
+  });
 }

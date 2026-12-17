@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -11,7 +12,26 @@ class BatchMediaResult {
 }
 
 class StorageChannel {
+  StorageChannel() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onOAuthRedirect') {
+        final uri = call.arguments as String?;
+        if (uri != null && uri.isNotEmpty) {
+          _oauthController.add(uri);
+        }
+      }
+    });
+  }
+
   static const MethodChannel _channel = MethodChannel('com.swipeclean.app/storage');
+  final StreamController<String> _oauthController = StreamController<String>.broadcast();
+
+  Stream<String> get oAuthRedirectStream => _oauthController.stream;
+
+  Future<bool> launchOAuthUrl(String url) async {
+    final ok = await _channel.invokeMethod<bool>('launchOAuthUrl', {'url': url});
+    return ok == true;
+  }
 
   Future<PermissionStatusState> checkPermissions() async {
     final map = await _channel.invokeMethod<Map<Object?, Object?>>('checkPermissions');

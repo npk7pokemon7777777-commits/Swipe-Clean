@@ -55,15 +55,59 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
     }
   }
 
+  Future<void> _confirmCloudUpload(List<ScannedFile> cloudFiles) async {
+    if (cloudFiles.isEmpty) return;
+    final state = ref.read(swipeCleanProvider);
+    final active = state.activeCloudAccount;
+    if (active == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Connect Google Drive or OneDrive in Settings first.')),
+      );
+      return;
+    }
+
+    final totalBytes = cloudFiles.fold<int>(0, (sum, f) => sum + f.sizeBytes);
+    final removeLocal = state.settings.deleteLocalAfterCloudUpload;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Upload ${cloudFiles.length} files (${formatBytes(totalBytes)})?'),
+        content: Text(
+          removeLocal
+              ? 'Files will upload to ${active.provider.label} (${active.email}) into "${state.settings.cloudFolderName}", then move local copies to Recycle Bin.'
+              : 'Files will upload to ${active.provider.label} (${active.email}) into "${state.settings.cloudFolderName}" and remain on your phone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Upload Now'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final result = await ref.read(swipeCleanProvider.notifier).uploadCloudQueueFiles(cloudFiles);
+    if (mounted) {
+      final msg = result.$2 != null
+          ? 'Uploaded ${result.$1} of ${cloudFiles.length} files (${result.$2})'
+          : 'Uploaded ${result.$1} files to ${active.provider.label}';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(swipeCleanProvider);
     final queue = state.pendingQueue;
+    final cloudQueue = state.cloudQueue;
     final selected = queue.where((f) => !_deselectedIds.contains(f.id)).toList();
     final selectedBytes = selected.fold<int>(0, (sum, f) => sum + f.sizeBytes);
     final allSelected = queue.isNotEmpty && selected.length == queue.length;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final activeCloud = state.activeCloudAccount;
 
     return Scaffold(
       appBar: AppBar(
@@ -85,7 +129,7 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
             ),
         ],
       ),
-      body: queue.isEmpty
+      body: queue.isEmpty && cloudQueue.isEmpty
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(32),
@@ -95,12 +139,12 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
                     Icon(Icons.check_circle_outline_rounded, size: 56, color: scheme.primary),
                     const SizedBox(height: 14),
                     Text(
-                      'Nothing queued for deletion',
+                      'Nothing queued for review',
                       style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Files you swipe left appear here for final confirmation before removal.',
+                      'Files you swipe left for deletion or queue with Move to Cloud appear here for confirmation.',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
@@ -110,6 +154,113 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
             )
           : Column(
               children: [
+                if (cloudQueue.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(Icons.cloud_upload_outlined, color: AppTheme.cobalt),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Cloud Moves (${cloudQueue.length} · ${formatBytes(state.cloudBytes)})',
+                                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                if (activeCloud != null)
+                                  Text(
+                                    activeCloud.provider.label,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: AppTheme.cobalt,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: cloudQueue.take(6).map((f) {
+                                return InputChip(
+                                  label: Text(
+                                    '${f.name} (${formatBytes(f.sizeBytes)})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onDeleted: state.isUploadingCloud
+                                      ? null
+                                      : () => ref
+                                          .read(swipeCleanProvider.notifier)
+                                          .removeFromCloudQueue([f.id]),
+                                );
+                              }).toList(),
+                            ),
+                            if (cloudQueue.length > 6)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '+ ${cloudQueue.length - 6} more queued',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(height: 10),
+                            if (state.isUploadingCloud)
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  LinearProgressIndicator(
+                                    value: state.cloudUploadTotal > 0
+                                        ? state.cloudUploadCompleted / state.cloudUploadTotal
+                                        : null,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Uploading ${state.cloudUploadCompleted} of ${state.cloudUploadTotal}...',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                              )
+                            else
+                              FilledButton.icon(
+                                onPressed: () => _confirmCloudUpload(cloudQueue),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.cobalt,
+                                  foregroundColor: Colors.white,
+                                  minimumSize: const Size(double.infinity, 46),
+                                ),
+                                icon: const Icon(Icons.cloud_done_outlined),
+                                label: Text(
+                                  activeCloud != null
+                                      ? 'Upload ${cloudQueue.length} files to ${activeCloud.provider.label}'
+                                      : 'Connect cloud in Settings to upload',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (queue.isEmpty)
+                  Expanded(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Text(
+                          'No files queued for deletion.',
+                          style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                    ),
+                  )
+                else ...[
                 Expanded(
                   child: GridView.builder(
                     padding: const EdgeInsets.all(16),
@@ -254,9 +405,10 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
                           ),
                         ],
                       ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
     );

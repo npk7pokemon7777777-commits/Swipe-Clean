@@ -14,18 +14,22 @@ class SwipeCardDeck extends StatefulWidget {
     this.nextFile,
     required this.hapticsEnabled,
     required this.canUndo,
+    this.activeCloudLabel,
     required this.onSwipe,
     required this.onUndo,
     required this.onTapPreview,
+    required this.onCloudTap,
   });
 
   final ScannedFile currentFile;
   final ScannedFile? nextFile;
   final bool hapticsEnabled;
   final bool canUndo;
+  final String? activeCloudLabel;
   final void Function(SwipeAction action) onSwipe;
   final VoidCallback onUndo;
   final void Function(ScannedFile file) onTapPreview;
+  final VoidCallback onCloudTap;
 
   @override
   State<SwipeCardDeck> createState() => _SwipeCardDeckState();
@@ -139,20 +143,33 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
       SwipeAction.keep => Offset(size.width * 1.35, _dragOffset.dy + 40),
       SwipeAction.delete => Offset(-size.width * 1.35, _dragOffset.dy + 40),
       SwipeAction.skip => Offset(_dragOffset.dx, -size.height * 1.1),
+      SwipeAction.moveToCloud => Offset(_dragOffset.dx, size.height * 0.9),
     };
     _animController.forward(from: 0);
+  }
+
+  void _handleCloudButtonTap() {
+    if (_pendingCommitAction != null) return;
+    if (widget.activeCloudLabel == null) {
+      widget.onCloudTap();
+      return;
+    }
+    _animateOff(SwipeAction.moveToCloud);
   }
 
   @override
   Widget build(BuildContext context) {
     final progress = math.min(1.0, _dragOffset.distance / _horizontalThreshold);
     final angle = (_dragOffset.dx / 450.0).clamp(-0.32, 0.32);
+    final cloudText = widget.activeCloudLabel != null
+        ? 'Move to ${widget.activeCloudLabel}'
+        : 'Move to Cloud';
 
     return Column(
       children: [
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -168,6 +185,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                           file: widget.nextFile!,
                           dragOffset: Offset.zero,
                           interactive: false,
+                          isCloudAnimating: false,
                           onTapPreview: () {},
                         ),
                       ),
@@ -185,6 +203,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                         file: widget.currentFile,
                         dragOffset: _dragOffset,
                         interactive: true,
+                        isCloudAnimating: _pendingCommitAction == SwipeAction.moveToCloud,
                         onTapPreview: () => widget.onTapPreview(widget.currentFile),
                       ),
                     ),
@@ -195,7 +214,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
@@ -203,7 +222,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                 label: 'Undo',
                 icon: Icons.undo_rounded,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
-                size: 52,
+                size: 50,
                 enabled: widget.canUndo && _pendingCommitAction == null,
                 onTap: widget.onUndo,
               ),
@@ -211,7 +230,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                 label: 'Delete',
                 icon: Icons.delete_outline_rounded,
                 color: AppTheme.coral,
-                size: 64,
+                size: 62,
                 enabled: _pendingCommitAction == null,
                 onTap: () => _animateOff(SwipeAction.delete),
               ),
@@ -219,7 +238,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                 label: 'Skip',
                 icon: Icons.arrow_upward_rounded,
                 color: AppTheme.cobalt,
-                size: 54,
+                size: 52,
                 enabled: _pendingCommitAction == null,
                 onTap: () => _animateOff(SwipeAction.skip),
               ),
@@ -227,11 +246,32 @@ class _SwipeCardDeckState extends State<SwipeCardDeck> with SingleTickerProvider
                 label: 'Keep',
                 icon: Icons.check_rounded,
                 color: AppTheme.emerald,
-                size: 64,
+                size: 62,
                 enabled: _pendingCommitAction == null,
                 onTap: () => _animateOff(SwipeAction.keep),
               ),
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _pendingCommitAction == null ? _handleCloudButtonTap : null,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 46),
+                foregroundColor: AppTheme.cobalt,
+                side: BorderSide(color: AppTheme.cobalt.withValues(alpha: 0.45)),
+                backgroundColor: AppTheme.cobalt.withValues(alpha: 0.08),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              icon: const Icon(Icons.cloud_upload_outlined, size: 20),
+              label: Text(
+                cloudText,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
           ),
         ),
       ],
@@ -245,12 +285,14 @@ class _FileSwipeCard extends StatelessWidget {
     required this.file,
     required this.dragOffset,
     required this.interactive,
+    required this.isCloudAnimating,
     required this.onTapPreview,
   });
 
   final ScannedFile file;
   final Offset dragOffset;
   final bool interactive;
+  final bool isCloudAnimating;
   final VoidCallback onTapPreview;
 
   @override
@@ -260,7 +302,7 @@ class _FileSwipeCard extends StatelessWidget {
 
     final keepOpacity = (dragOffset.dx / 110.0).clamp(0.0, 1.0);
     final deleteOpacity = (-dragOffset.dx / 110.0).clamp(0.0, 1.0);
-    final skipOpacity = (-dragOffset.dy > dragOffset.dx.abs())
+    final skipOpacity = (!isCloudAnimating && -dragOffset.dy > dragOffset.dx.abs())
         ? (-dragOffset.dy / 95.0).clamp(0.0, 1.0)
         : 0.0;
 
@@ -316,6 +358,15 @@ class _FileSwipeCard extends StatelessWidget {
                           opacity: skipOpacity,
                           child: const _SwipeStamp(label: 'SKIP', color: AppTheme.cobalt, angle: 0),
                         ),
+                      ),
+                    ),
+                  if (isCloudAnimating)
+                    const Positioned(
+                      bottom: 24,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: _SwipeStamp(label: 'CLOUD', color: AppTheme.cobalt, angle: 0),
                       ),
                     ),
                 ],

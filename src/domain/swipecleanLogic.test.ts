@@ -69,17 +69,19 @@ test('groupFilesByMonth sorts newest first and totals file sizes', () => {
   assert.equal(groups[1].label, 'January 2026');
 });
 
-test('filterAndSortDeck excludes kept/pending/skipped and sorts largestFirst', () => {
+test('filterAndSortDeck excludes kept/pending/cloud/skipped and sorts largestFirst', () => {
   const items = filterAndSortDeck(
     [
       sampleFile({ id: 'a', sizeBytes: 15 * 1024 * 1024 }),
       sampleFile({ id: 'b', sizeBytes: 60 * 1024 * 1024 }),
       sampleFile({ id: 'c', sizeBytes: 5 * 1024 * 1024 }),
       sampleFile({ id: 'kept', sizeBytes: 200 * 1024 * 1024 }),
+      sampleFile({ id: 'cloud1', sizeBytes: 250 * 1024 * 1024 }),
     ],
     {
       keptIds: new Set(['kept']),
       pendingIds: new Set(),
+      cloudIds: new Set(['cloud1']),
       sort: 'largestFirst',
       minSizeBytes: 10 * 1024 * 1024,
     },

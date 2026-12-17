@@ -8,9 +8,14 @@ import 'permissions_screen.dart';
 import 'swipe_deck_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({super.key, required this.onOpenReview});
+  const HomeScreen({
+    super.key,
+    required this.onOpenReview,
+    this.onOpenSettings,
+  });
 
   final VoidCallback onOpenReview;
+  final VoidCallback? onOpenSettings;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -27,6 +32,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final monthGroups = ref.watch(monthGroupsProvider);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final totalReviewCount = state.pendingQueue.length + state.cloudQueue.length;
+    final totalReviewBytes = state.pendingBytes + state.cloudBytes;
 
     final groups = switch (_sectionIndex) {
       0 => mediaGroups,
@@ -60,12 +67,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               onPressed: widget.onOpenReview,
               style: FilledButton.styleFrom(minimumSize: const Size(48, 40)),
               icon: Badge(
-                isLabelVisible: state.pendingQueue.isNotEmpty,
-                label: Text('${state.pendingQueue.length}'),
+                isLabelVisible: totalReviewCount > 0,
+                label: Text('$totalReviewCount'),
                 child: const Icon(Icons.playlist_remove_rounded, size: 20),
               ),
               label: Text(
-                state.pendingQueue.isEmpty ? 'Review' : formatBytes(state.pendingBytes),
+                totalReviewCount == 0 ? 'Review' : formatBytes(totalReviewBytes),
               ),
             ),
           ),
@@ -174,6 +181,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               title: group.title,
                               sourceFiles: group.files,
                               onOpenReview: widget.onOpenReview,
+                              onOpenSettings: widget.onOpenSettings,
                             ),
                           ),
                         );

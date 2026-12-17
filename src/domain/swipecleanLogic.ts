@@ -17,7 +17,16 @@ export type SortOption = 'largestFirst' | 'smallestFirst' | 'newestFirst' | 'old
 
 export type SizeFilterKey = 'all' | '10mb' | '50mb' | '100mb' | '500mb' | 'custom';
 
-export type SwipeAction = 'keep' | 'delete' | 'skip';
+export type SwipeAction = 'keep' | 'delete' | 'skip' | 'cloud';
+
+export type CloudProvider = 'google' | 'microsoft';
+
+export interface CloudAccountInfo {
+  provider: CloudProvider;
+  email: string;
+  displayName: string;
+  connectedAtMs: number;
+}
 
 export interface ScannedFile {
   id: string;
@@ -135,15 +144,17 @@ export function filterAndSortDeck(
   options: {
     keptIds: Set<string>;
     pendingIds: Set<string>;
+    cloudIds?: Set<string>;
     sessionSkippedIds?: Set<string>;
     sort: SortOption;
     minSizeBytes: number;
   },
 ): ScannedFile[] {
-  const { keptIds, pendingIds, sessionSkippedIds, sort, minSizeBytes } = options;
+  const { keptIds, pendingIds, cloudIds, sessionSkippedIds, sort, minSizeBytes } = options;
   const filtered = files.filter((f) => {
     if (keptIds.has(f.id)) return false;
     if (pendingIds.has(f.id)) return false;
+    if (cloudIds?.has(f.id)) return false;
     if (sessionSkippedIds?.has(f.id)) return false;
     if (minSizeBytes > 0 && f.sizeBytes < minSizeBytes) return false;
     return true;

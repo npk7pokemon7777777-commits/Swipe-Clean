@@ -58,6 +58,7 @@ enum SwipeAction {
   keep,
   delete,
   skip,
+  moveToCloud,
 }
 
 class ScannedFile {
@@ -262,6 +263,11 @@ class AppSettings {
     this.binRetentionDays = 30,
     this.hapticsEnabled = true,
     this.onboardingCompleted = false,
+    this.activeCloudProviderName,
+    this.cloudFolderName = 'SwipeClean Backup',
+    this.deleteLocalAfterCloudUpload = true,
+    this.googleClientId = '',
+    this.microsoftClientId = '',
   });
 
   final ThemeMode themeMode;
@@ -269,6 +275,11 @@ class AppSettings {
   final int binRetentionDays;
   final bool hapticsEnabled;
   final bool onboardingCompleted;
+  final String? activeCloudProviderName;
+  final String cloudFolderName;
+  final bool deleteLocalAfterCloudUpload;
+  final String googleClientId;
+  final String microsoftClientId;
 
   AppSettings copyWith({
     ThemeMode? themeMode,
@@ -276,6 +287,12 @@ class AppSettings {
     int? binRetentionDays,
     bool? hapticsEnabled,
     bool? onboardingCompleted,
+    String? activeCloudProviderName,
+    bool clearActiveCloudProvider = false,
+    String? cloudFolderName,
+    bool? deleteLocalAfterCloudUpload,
+    String? googleClientId,
+    String? microsoftClientId,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -283,6 +300,14 @@ class AppSettings {
       binRetentionDays: binRetentionDays ?? this.binRetentionDays,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
+      activeCloudProviderName: clearActiveCloudProvider
+          ? null
+          : (activeCloudProviderName ?? this.activeCloudProviderName),
+      cloudFolderName: cloudFolderName ?? this.cloudFolderName,
+      deleteLocalAfterCloudUpload:
+          deleteLocalAfterCloudUpload ?? this.deleteLocalAfterCloudUpload,
+      googleClientId: googleClientId ?? this.googleClientId,
+      microsoftClientId: microsoftClientId ?? this.microsoftClientId,
     );
   }
 }

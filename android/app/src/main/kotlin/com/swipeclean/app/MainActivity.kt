@@ -42,10 +42,23 @@ class MainActivity : FlutterActivity() {
     private var pendingIntentResult: MethodChannel.Result? = null
     private var pendingIntentCount: Int = 0
 
+    private var methodChannel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
             handleMethodCall(call, result)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val dataString = intent.dataString
+        if (!dataString.isNullOrBlank() && dataString.startsWith("com.swipeclean.app://")) {
+            methodChannel?.invokeMethod("onOAuthRedirect", dataString)
         }
     }
 
@@ -63,6 +76,20 @@ class MainActivity : FlutterActivity() {
                 }
                 startActivity(intent)
                 result.success(true)
+            }
+            "launchOAuthUrl" -> {
+                val url = call.argument<String>("url") ?: ""
+                if (url.isBlank()) {
+                    result.success(false)
+                    return
+                }
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    startActivity(intent)
+                    result.success(true)
+                } catch (_: Exception) {
+                    result.success(false)
+                }
             }
             "getStorageOverview" -> {
                 ioExecutor.execute {

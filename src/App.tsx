@@ -16,6 +16,8 @@ import {
   formatBytes,
   groupFilesByMonth,
   partitionRecycleBin,
+  type CloudAccountInfo,
+  type CloudProvider,
   type DuplicateGroup,
   type MediaCategory,
   type RecycleBinEntry,
@@ -38,6 +40,11 @@ type HomeSectionKey = 'media' | 'apps' | 'monthly';
 interface PersistedState {
   keptIds: string[];
   pendingIds: string[];
+  cloudQueueIds: string[];
+  cloudAccounts: CloudAccountInfo[];
+  activeCloudProvider: CloudProvider | null;
+  cloudFolderName: string;
+  deleteLocalAfterCloud: boolean;
   deletedIds: string[];
   recycleBin: RecycleBinEntry[];
   freedBytes: number;
@@ -59,6 +66,11 @@ function loadInitialState(): PersistedState {
   const fallback: PersistedState = {
     keptIds: [],
     pendingIds: [],
+    cloudQueueIds: [],
+    cloudAccounts: [],
+    activeCloudProvider: null,
+    cloudFolderName: 'SwipeClean Backup',
+    deleteLocalAfterCloud: true,
     deletedIds: [],
     recycleBin: INITIAL_RECYCLE_BIN,
     freedBytes: 0,
@@ -79,6 +91,11 @@ function loadInitialState(): PersistedState {
     return {
       ...fallback,
       ...parsed,
+      cloudQueueIds: parsed.cloudQueueIds ?? [],
+      cloudAccounts: parsed.cloudAccounts ?? [],
+      activeCloudProvider: parsed.activeCloudProvider ?? null,
+      cloudFolderName: parsed.cloudFolderName ?? 'SwipeClean Backup',
+      deleteLocalAfterCloud: parsed.deleteLocalAfterCloud ?? true,
       recycleBin: purged.active,
       onboardingCompleted: autostart ? true : Boolean(parsed.onboardingCompleted),
     };
@@ -118,6 +135,7 @@ export default function App() {
 
   const keptSet = useMemo(() => new Set(persisted.keptIds), [persisted.keptIds]);
   const pendingSet = useMemo(() => new Set(persisted.pendingIds), [persisted.pendingIds]);
+  const cloudSet = useMemo(() => new Set(persisted.cloudQueueIds), [persisted.cloudQueueIds]);
   const deletedSet = useMemo(() => new Set(persisted.deletedIds), [persisted.deletedIds]);
 
   const activeFiles = useMemo(
@@ -129,14 +147,35 @@ export default function App() {
     () => activeFiles.filter((f) => pendingSet.has(f.id)),
     [activeFiles, pendingSet],
   );
+  const cloudFiles = useMemo(
+    () => activeFiles.filter((f) => cloudSet.has(f.id)),
+    [activeFiles, cloudSet],
+  );
   const pendingBytes = pendingFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+
+  const activeCloudAccount = useMemo(() => {
+    if (persisted.cloudAccounts.length === 0) return null;
+    if (persisted.activeCloudProvider) {
+      const match = persisted.cloudAccounts.find((a) => a.provider === persisted.activeCloudProvider);
+      if (match) return match;
+    }
+    return persisted.cloudAccounts[0];
+  }, [persisted.cloudAccounts, persisted.activeCloudProvider]);
+
+  const activeCloudLabel = activeCloudAccount
+    ? activeCloudAccount.provider === 'google'
+      ? 'Google Drive'
+      : 'OneDrive'
+    : null;
 
   const mediaGroups = useMemo(() => {
     const categories: MediaCategory[] = ['Photos', 'Videos', 'Audio', 'Documents', 'Downloads', 'Others'];
     return categories
       .map((cat) => {
         const files = activeFiles.filter((f) => f.category === cat);
-        const reviewed = files.filter((f) => keptSet.has(f.id) || pendingSet.has(f.id)).length;
+        const reviewed = files.filter(
+          (f) => keptSet.has(f.id) || pendingSet.has(f.id) || cloudSet.has(f.id),
+        ).length;
         return {
           id: `media_${cat}`,
           title: cat,
@@ -147,7 +186,7 @@ export default function App() {
         };
       })
       .filter((g) => g.files.length > 0);
-  }, [activeFiles, keptSet, pendingSet]);
+  }, [activeFiles, keptSet, pendingSet, cloudSet]);
 
   const appGroups = useMemo(() => {
     const map = new Map<string, ScannedFile[]>();
@@ -162,11 +201,13 @@ export default function App() {
         title: app,
         subtitle: `${files.length} files`,
         files,
-        reviewed: files.filter((f) => keptSet.has(f.id) || pendingSet.has(f.id)).length,
+        reviewed: files.filter(
+          (f) => keptSet.has(f.id) || pendingSet.has(f.id) || cloudSet.has(f.id),
+        ).length,
         totalSizeBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
       }))
       .sort((a, b) => b.totalSizeBytes - a.totalSizeBytes);
-  }, [activeFiles, keptSet, pendingSet]);
+  }, [activeFiles, keptSet, pendingSet, cloudSet]);
 
   const monthGroups = useMemo(() => {
     return groupFilesByMonth(activeFiles).map((bucket) => ({
@@ -174,15 +215,19 @@ export default function App() {
       title: bucket.label,
       subtitle: `${bucket.files.length} files`,
       files: bucket.files,
-      reviewed: bucket.files.filter((f) => keptSet.has(f.id) || pendingSet.has(f.id)).length,
+      reviewed: bucket.files.filter(
+        (f) => keptSet.has(f.id) || pendingSet.has(f.id) || cloudSet.has(f.id),
+      ).length,
       totalSizeBytes: bucket.totalSizeBytes,
     }));
-  }, [activeFiles, keptSet, pendingSet]);
+  }, [activeFiles, keptSet, pendingSet, cloudSet]);
 
   const duplicateGroups = useMemo(() => {
-    const unreviewed = activeFiles.filter((f) => !keptSet.has(f.id) && !pendingSet.has(f.id));
+    const unreviewed = activeFiles.filter(
+      (f) => !keptSet.has(f.id) && !pendingSet.has(f.id) && !cloudSet.has(f.id),
+    );
     return findDuplicateGroups(unreviewed);
-  }, [activeFiles, keptSet, pendingSet]);
+  }, [activeFiles, keptSet, pendingSet, cloudSet]);
 
   const currentGroups =
     homeSection === 'media' ? mediaGroups : homeSection === 'apps' ? appGroups : monthGroups;
@@ -200,6 +245,13 @@ export default function App() {
           ? prev.pendingIds
           : [...prev.pendingIds, file.id],
       }));
+    } else if (action === 'cloud') {
+      setPersisted((prev) => ({
+        ...prev,
+        cloudQueueIds: prev.cloudQueueIds.includes(file.id)
+          ? prev.cloudQueueIds
+          : [...prev.cloudQueueIds, file.id],
+      }));
     }
   };
 
@@ -214,6 +266,11 @@ export default function App() {
         ...prev,
         pendingIds: prev.pendingIds.filter((id) => id !== item.file.id),
       }));
+    } else if (item.action === 'cloud') {
+      setPersisted((prev) => ({
+        ...prev,
+        cloudQueueIds: prev.cloudQueueIds.filter((id) => id !== item.file.id),
+      }));
     }
   };
 
@@ -222,6 +279,14 @@ export default function App() {
     setPersisted((prev) => ({
       ...prev,
       pendingIds: prev.pendingIds.filter((id) => !removeSet.has(id)),
+    }));
+  };
+
+  const handleUnqueueCloud = (ids: string[]) => {
+    const removeSet = new Set(ids);
+    setPersisted((prev) => ({
+      ...prev,
+      cloudQueueIds: prev.cloudQueueIds.filter((id) => !removeSet.has(id)),
     }));
   };
 
@@ -244,6 +309,70 @@ export default function App() {
       freedBytes: prev.freedBytes + addedBytes,
       deletedCount: prev.deletedCount + selected.length,
     }));
+  };
+
+  const handleConfirmUploadCloud = (files: ScannedFile[]) => {
+    const now = Date.now();
+    const uploadedIds = new Set(files.map((f) => f.id));
+    const addedBytes = files.reduce((sum, f) => sum + f.sizeBytes, 0);
+
+    setPersisted((prev) => {
+      if (prev.deleteLocalAfterCloud) {
+        const newEntries: RecycleBinEntry[] = files.map((f) => ({
+          id: f.id,
+          file: f,
+          deletedAtMs: now,
+          retentionDays: prev.retentionDays,
+        }));
+        return {
+          ...prev,
+          cloudQueueIds: prev.cloudQueueIds.filter((id) => !uploadedIds.has(id)),
+          deletedIds: [...prev.deletedIds, ...files.map((f) => f.id)],
+          recycleBin: [...newEntries, ...prev.recycleBin],
+          freedBytes: prev.freedBytes + addedBytes,
+          deletedCount: prev.deletedCount + files.length,
+        };
+      }
+      return {
+        ...prev,
+        cloudQueueIds: prev.cloudQueueIds.filter((id) => !uploadedIds.has(id)),
+        keptIds: Array.from(new Set([...prev.keptIds, ...files.map((f) => f.id)])),
+      };
+    });
+  };
+
+  const handleConnectCloud = (provider: CloudProvider, email: string) => {
+    const newAcct: CloudAccountInfo = {
+      provider,
+      email,
+      displayName: email.split('@')[0] || email,
+      connectedAtMs: Date.now(),
+    };
+    setPersisted((prev) => {
+      const others = prev.cloudAccounts.filter((a) => a.provider !== provider);
+      const nextAccounts = [...others, newAcct];
+      const nextActive = prev.activeCloudProvider ?? provider;
+      return {
+        ...prev,
+        cloudAccounts: nextAccounts,
+        activeCloudProvider: nextActive,
+      };
+    });
+  };
+
+  const handleDisconnectCloud = (provider: CloudProvider) => {
+    setPersisted((prev) => {
+      const nextAccounts = prev.cloudAccounts.filter((a) => a.provider !== provider);
+      const nextActive =
+        prev.activeCloudProvider === provider
+          ? nextAccounts[0]?.provider ?? null
+          : prev.activeCloudProvider;
+      return {
+        ...prev,
+        cloudAccounts: nextAccounts,
+        activeCloudProvider: nextActive,
+      };
+    });
   };
 
   const handleKeepDuplicateBest = (group: DuplicateGroup, chosenBest: ScannedFile) => {
@@ -305,7 +434,7 @@ export default function App() {
             {(
               [
                 ['home', 'Home'],
-                ['review', `Review (${persisted.pendingIds.length})`],
+                ['review', `Review (${persisted.pendingIds.length + persisted.cloudQueueIds.length})`],
                 ['duplicates', `Duplicates (${duplicateGroups.length})`],
                 ['bin', `Bin (${persisted.recycleBin.length})`],
                 ['settings', 'Settings'],
@@ -349,6 +478,8 @@ export default function App() {
             sourceFiles={deckSourceFiles}
             keptIds={keptSet}
             pendingIds={pendingSet}
+            cloudIds={cloudSet}
+            activeCloudLabel={activeCloudLabel}
             defaultSort={persisted.defaultSort}
             onSwipe={handleSwipe}
             onUndo={handleUndo}
@@ -356,6 +487,10 @@ export default function App() {
             onOpenReview={() => {
               setOpenDeck(null);
               setActiveTab('review');
+            }}
+            onOpenSettings={() => {
+              setOpenDeck(null);
+              setActiveTab('settings');
             }}
           />
         ) : activeTab === 'home' ? (
@@ -411,7 +546,7 @@ export default function App() {
                   onClick={() => setActiveTab('review')}
                   className="min-h-[44px] w-full rounded-xl bg-slate-900 dark:bg-slate-800 hover:opacity-90 text-white text-xs font-semibold transition-opacity tabular-nums"
                 >
-                  Open Review Queue ({persisted.pendingIds.length})
+                  Open Review Queue ({persisted.pendingIds.length + persisted.cloudQueueIds.length})
                 </button>
               </div>
             </div>
@@ -496,8 +631,15 @@ export default function App() {
         ) : activeTab === 'review' ? (
           <ReviewQueueView
             queue={pendingFiles}
+            cloudQueue={cloudFiles}
+            activeCloudAccount={activeCloudAccount}
+            cloudFolderName={persisted.cloudFolderName}
+            deleteLocalAfterCloud={persisted.deleteLocalAfterCloud}
             onUnqueue={handleUnqueue}
             onConfirmDelete={handleConfirmDelete}
+            onUnqueueCloud={handleUnqueueCloud}
+            onConfirmUploadCloud={handleConfirmUploadCloud}
+            onOpenSettings={() => setActiveTab('settings')}
           />
         ) : activeTab === 'duplicates' ? (
           <DuplicatesView
@@ -522,6 +664,24 @@ export default function App() {
             binCount={persisted.recycleBin.length}
             freedBytes={persisted.freedBytes}
             deletedCount={persisted.deletedCount}
+            cloudAccounts={persisted.cloudAccounts}
+            activeCloudProvider={persisted.activeCloudProvider}
+            cloudFolderName={persisted.cloudFolderName}
+            deleteLocalAfterCloud={persisted.deleteLocalAfterCloud}
+            onConnectCloud={handleConnectCloud}
+            onDisconnectCloud={handleDisconnectCloud}
+            onChangeActiveCloud={(activeCloudProvider) =>
+              setPersisted((prev) => ({ ...prev, activeCloudProvider }))
+            }
+            onChangeCloudFolder={(cloudFolderName) =>
+              setPersisted((prev) => ({ ...prev, cloudFolderName }))
+            }
+            onToggleDeleteAfterCloud={() =>
+              setPersisted((prev) => ({
+                ...prev,
+                deleteLocalAfterCloud: !prev.deleteLocalAfterCloud,
+              }))
+            }
             onChangeTheme={(themeChoice) => setPersisted((prev) => ({ ...prev, themeChoice }))}
             onChangeDefaultSort={(defaultSort) => setPersisted((prev) => ({ ...prev, defaultSort }))}
             onChangeRetentionDays={(retentionDays) =>
@@ -547,7 +707,7 @@ export default function App() {
         {(
           [
             ['home', 'Home', Home, 0],
-            ['review', 'Review', ListChecks, persisted.pendingIds.length],
+            ['review', 'Review', ListChecks, persisted.pendingIds.length + persisted.cloudQueueIds.length],
             ['duplicates', 'Dupes', Copy, duplicateGroups.length],
             ['bin', 'Bin', Trash2, persisted.recycleBin.length],
             ['settings', 'Settings', Settings, 0],

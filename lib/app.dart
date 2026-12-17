@@ -61,7 +61,10 @@ class _SwipeCleanAppState extends ConsumerState<SwipeCleanApp> with WidgetsBindi
                   body: IndexedStack(
                     index: _tabIndex,
                     children: [
-                      HomeScreen(onOpenReview: () => setState(() => _tabIndex = 1)),
+                      HomeScreen(
+                        onOpenReview: () => setState(() => _tabIndex = 1),
+                        onOpenSettings: () => setState(() => _tabIndex = 4),
+                      ),
                       const ReviewQueueScreen(),
                       const DuplicatesScreen(),
                       const RecycleBinScreen(),
@@ -79,13 +82,13 @@ class _SwipeCleanAppState extends ConsumerState<SwipeCleanApp> with WidgetsBindi
                       ),
                       NavigationDestination(
                         icon: Badge(
-                          isLabelVisible: appState.pendingQueue.isNotEmpty,
-                          label: Text('${appState.pendingQueue.length}'),
+                          isLabelVisible: appState.pendingQueue.isNotEmpty || appState.cloudQueue.isNotEmpty,
+                          label: Text('${appState.pendingQueue.length + appState.cloudQueue.length}'),
                           child: const Icon(Icons.fact_check_outlined),
                         ),
                         selectedIcon: Badge(
-                          isLabelVisible: appState.pendingQueue.isNotEmpty,
-                          label: Text('${appState.pendingQueue.length}'),
+                          isLabelVisible: appState.pendingQueue.isNotEmpty || appState.cloudQueue.isNotEmpty,
+                          label: Text('${appState.pendingQueue.length + appState.cloudQueue.length}'),
                           child: const Icon(Icons.fact_check_rounded),
                         ),
                         label: 'Review',
