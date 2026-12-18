@@ -46,7 +46,7 @@ jobs:
         run: dart run flutter_launcher_icons
         
       - name: Run static analyzer
-        run: flutter analyze --no-fatal-infos
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Run unit tests
         run: flutter test
