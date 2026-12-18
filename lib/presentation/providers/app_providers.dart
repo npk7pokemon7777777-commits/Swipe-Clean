@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/cloud/cloud_auth_service.dart';
 import '../../data/cloud/cloud_upload_service.dart';
@@ -44,6 +45,8 @@ class SwipeCleanState {
     this.isUploadingCloud = false,
     this.cloudUploadCompleted = 0,
     this.cloudUploadTotal = 0,
+    this.cloudUploadBytesSent = 0,
+    this.cloudUploadBytesTotal = 0,
     this.recycleBin = const [],
     this.duplicateGroups = const [],
     this.isScanningDuplicates = false,
@@ -66,6 +69,8 @@ class SwipeCleanState {
   final bool isUploadingCloud;
   final int cloudUploadCompleted;
   final int cloudUploadTotal;
+  final int cloudUploadBytesSent;
+  final int cloudUploadBytesTotal;
   final List<RecycleBinEntry> recycleBin;
   final List<DuplicateGroup> duplicateGroups;
   final bool isScanningDuplicates;
@@ -113,6 +118,8 @@ class SwipeCleanState {
     bool? isUploadingCloud,
     int? cloudUploadCompleted,
     int? cloudUploadTotal,
+    int? cloudUploadBytesSent,
+    int? cloudUploadBytesTotal,
     List<RecycleBinEntry>? recycleBin,
     List<DuplicateGroup>? duplicateGroups,
     bool? isScanningDuplicates,
@@ -135,6 +142,8 @@ class SwipeCleanState {
       isUploadingCloud: isUploadingCloud ?? this.isUploadingCloud,
       cloudUploadCompleted: cloudUploadCompleted ?? this.cloudUploadCompleted,
       cloudUploadTotal: cloudUploadTotal ?? this.cloudUploadTotal,
+      cloudUploadBytesSent: cloudUploadBytesSent ?? this.cloudUploadBytesSent,
+      cloudUploadBytesTotal: cloudUploadBytesTotal ?? this.cloudUploadBytesTotal,
       recycleBin: recycleBin ?? this.recycleBin,
       duplicateGroups: duplicateGroups ?? this.duplicateGroups,
       isScanningDuplicates: isScanningDuplicates ?? this.isScanningDuplicates,
@@ -158,6 +167,7 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
   final AppDatabase _db;
   final CloudAuthService _cloudAuth;
   final CloudUploadService _cloudUpload;
+  CloudUploadCancelToken? _activeUploadCancelToken;
 
   Future<void> initialize() async {
     final settings = await _db.getSettings();
@@ -185,8 +195,29 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
       storageOverview: storage,
     );
 
+    for (final acct in accounts) {
+      if (acct.provider == CloudProvider.googleDrive) {
+        unawaited(_refreshGoogleAccountSilently(acct));
+      }
+    }
+
     if (perms.hasAnyMediaAccess || perms.allFilesGranted) {
       await rescanFiles();
+    }
+  }
+
+  Future<void> _refreshGoogleAccountSilently(CloudAccount existing) async {
+    try {
+      final refreshed = await _cloudAuth.trySilentGoogleRefresh(existing);
+      if (refreshed != null) {
+        await _db.upsertCloudAccount(refreshed);
+        final accounts = await _db.getCloudAccounts();
+        if (mounted) {
+          state = state.copyWith(cloudAccounts: accounts);
+        }
+      }
+    } catch (_) {
+      // Remain 100% offline-safe when network or Play Services is unavailable.
     }
   }
 
@@ -333,17 +364,29 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
     state = state.copyWith(keptIds: const {});
   }
 
-  Future<void> connectCloudAccount(CloudProvider provider, String clientId) async {
+  Future<void> connectCloudAccount(
+    CloudProvider provider,
+    String clientId, {
+    bool switchAccount = false,
+  }) async {
     if (state.isConnectingCloud) return;
     state = state.copyWith(isConnectingCloud: true, clearError: true);
     try {
+      final resolvedClientId = clientId.trim().isNotEmpty
+          ? clientId.trim()
+          : CloudAuthService.defaultClientIdFor(provider);
+
       final updatedSettings = provider == CloudProvider.googleDrive
-          ? state.settings.copyWith(googleClientId: clientId.trim())
-          : state.settings.copyWith(microsoftClientId: clientId.trim());
+          ? state.settings.copyWith(googleClientId: resolvedClientId)
+          : state.settings.copyWith(microsoftClientId: resolvedClientId);
       await _db.saveSettings(updatedSettings);
       state = state.copyWith(settings: updatedSettings);
 
-      final account = await _cloudAuth.signIn(provider: provider, clientId: clientId);
+      final account = await _cloudAuth.signIn(
+        provider: provider,
+        clientId: resolvedClientId,
+        switchAccount: switchAccount,
+      );
       await _db.upsertCloudAccount(account);
       final accounts = await _db.getCloudAccounts();
 
@@ -359,16 +402,26 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
         cloudAccounts: accounts,
         settings: nextSettings,
       );
-    } catch (e) {
+    } on CloudAuthException catch (e) {
       state = state.copyWith(
         isConnectingCloud: false,
-        errorMessage: 'Cloud sign-in failed: $e',
+        errorMessage: e.message,
       );
       rethrow;
+    } catch (_) {
+      const fallback = 'Cloud sign-in failed. Please try again.';
+      state = state.copyWith(
+        isConnectingCloud: false,
+        errorMessage: fallback,
+      );
+      throw const CloudAuthException(fallback);
     }
   }
 
   Future<void> disconnectCloudAccount(CloudProvider provider) async {
+    if (provider == CloudProvider.googleDrive) {
+      await _cloudAuth.signOutGoogle();
+    }
     await _db.deleteCloudAccount(provider);
     final accounts = await _db.getCloudAccounts();
     var nextSettings = state.settings;
@@ -450,6 +503,10 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
     state = state.copyWith(cloudQueue: cloudQ);
   }
 
+  void cancelCloudUpload() {
+    _activeUploadCancelToken?.cancel();
+  }
+
   Future<(int uploadedCount, String? error)> uploadCloudQueueFiles(
     List<ScannedFile> files,
   ) async {
@@ -459,15 +516,22 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
       return (0, 'No cloud account connected.');
     }
 
+    final totalBytes = files.fold<int>(0, (sum, f) => sum + f.sizeBytes);
+    final cancelToken = CloudUploadCancelToken();
+    _activeUploadCancelToken = cancelToken;
+
     state = state.copyWith(
       isUploadingCloud: true,
       cloudUploadCompleted: 0,
       cloudUploadTotal: files.length,
+      cloudUploadBytesSent: 0,
+      cloudUploadBytesTotal: totalBytes,
       clearError: true,
     );
 
     final uploadedFiles = <ScannedFile>[];
     String? lastError;
+    var completedBytes = 0;
 
     try {
       account = await _cloudAuth.ensureValidToken(account);
@@ -477,19 +541,39 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
       final targetFolderName = state.settings.folderNameForProvider(account.provider.name);
 
       for (var i = 0; i < files.length; i++) {
+        if (cancelToken.isCancelled) {
+          lastError = 'Upload cancelled.';
+          break;
+        }
         final file = files[i];
         final res = await _cloudUpload.uploadFile(
           account: account,
           file: file,
           targetFolderName: targetFolderName,
           targetFolderId: targetFolderId,
+          cancelToken: cancelToken,
+          onProgress: (sentBytes, _) {
+            if (mounted) {
+              state = state.copyWith(
+                cloudUploadBytesSent: completedBytes + sentBytes,
+              );
+            }
+          },
         );
-        if (res.success) {
+        if (res.cancelled || cancelToken.isCancelled) {
+          lastError = 'Upload cancelled.';
+          break;
+        }
+        if (res.success && res.verifiedSizeBytes == file.sizeBytes) {
           uploadedFiles.add(file);
         } else {
-          lastError = res.errorMessage ?? 'Upload failed for ${file.name}';
+          lastError = res.errorMessage ?? 'Upload verification failed for ${file.name}.';
         }
-        state = state.copyWith(cloudUploadCompleted: i + 1);
+        completedBytes += file.sizeBytes;
+        state = state.copyWith(
+          cloudUploadCompleted: i + 1,
+          cloudUploadBytesSent: completedBytes,
+        );
       }
 
       if (uploadedFiles.isNotEmpty) {
@@ -530,10 +614,15 @@ class SwipeCleanNotifier extends StateNotifier<SwipeCleanState> {
         errorMessage: lastError,
       );
       return (uploadedFiles.length, lastError);
-    } catch (e) {
-      final msg = '$e';
+    } on CloudAuthException catch (e) {
+      state = state.copyWith(isUploadingCloud: false, errorMessage: e.message);
+      return (uploadedFiles.length, e.message);
+    } catch (_) {
+      const msg = 'Cloud upload interrupted. Local files were not removed.';
       state = state.copyWith(isUploadingCloud: false, errorMessage: msg);
       return (uploadedFiles.length, msg);
+    } finally {
+      _activeUploadCancelToken = null;
     }
   }
 

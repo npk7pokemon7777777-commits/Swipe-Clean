@@ -81,11 +81,15 @@ class CloudUploadResult {
   const CloudUploadResult({
     required this.success,
     this.remoteFileId,
+    this.verifiedSizeBytes,
+    this.cancelled = false,
     this.errorMessage,
   });
 
   final bool success;
   final String? remoteFileId;
+  final int? verifiedSizeBytes;
+  final bool cancelled;
   final String? errorMessage;
 }
 

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:swipeclean/data/cloud/cloud_auth_service.dart';
+import 'package:swipeclean/data/cloud/cloud_upload_service.dart';
 import 'package:swipeclean/domain/models/cloud_account.dart';
 import 'package:swipeclean/domain/models/scanned_file.dart';
 
@@ -78,5 +79,46 @@ void main() {
     const subFolder = CloudFolder(id: 'sub_1', name: '2026', parentId: '');
     expect(rootFolder.isRoot, true);
     expect(subFolder.isRoot, false);
+  });
+
+  test('formatGoogleSignInError maps error 28444 and standard codes cleanly', () {
+    final err28444 = CloudAuthService.formatGoogleSignInError(
+      codeName: 'unknownError',
+      description: '[28444] Developer console is not set up correctly.',
+    );
+    expect(err28444.contains('28444'), true);
+    expect(err28444.contains('com.swipeclean.app'), true);
+
+    final cancelled = CloudAuthService.formatGoogleSignInError(codeName: 'canceled');
+    expect(cancelled, 'Google sign-in was cancelled.');
+
+    final configErr = CloudAuthService.formatGoogleSignInError(
+      codeName: 'clientConfigurationError',
+    );
+    expect(configErr.contains('Web Client ID'), true);
+  });
+
+  test('CloudUploadCancelToken and CloudUploadResult track cancel and verified size', () {
+    final token = CloudUploadCancelToken();
+    expect(token.isCancelled, false);
+    token.cancel();
+    expect(token.isCancelled, true);
+
+    const verified = CloudUploadResult(
+      success: true,
+      remoteFileId: 'drive_123',
+      verifiedSizeBytes: 2048,
+    );
+    expect(verified.success, true);
+    expect(verified.cancelled, false);
+    expect(verified.verifiedSizeBytes, 2048);
+
+    const aborted = CloudUploadResult(
+      success: false,
+      cancelled: true,
+      errorMessage: 'Upload cancelled.',
+    );
+    expect(aborted.success, false);
+    expect(aborted.cancelled, true);
   });
 }

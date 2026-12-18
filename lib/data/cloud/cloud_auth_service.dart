@@ -2,29 +2,38 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-
 import '../../domain/models/cloud_account.dart';
 import '../platform/storage_channel.dart';
+
+class CloudAuthException implements Exception {
+  const CloudAuthException(this.message, {this.code, this.isCancelled = false});
+
+  final String message;
+  final String? code;
+  final bool isCancelled;
+
+  @override
+  String toString() => message;
+}
 
 class CloudAuthService {
   CloudAuthService(this._channel);
 
   final StorageChannel _channel;
+  bool _googleInitialized = false;
 
   static const String redirectUri = 'com.swipeclean.app://oauth2redirect';
-  static const String builtInGoogleClientId =
-      String.fromEnvironment('GOOGLE_DRIVE_CLIENT_ID');
-  static const String builtInOneDriveClientId =
-      String.fromEnvironment('ONEDRIVE_CLIENT_ID');
-
-  static const List<String> _googleDriveScopes = [
-    'https://www.googleapis.com/auth/drive',
+  static const String builtInGoogleClientId = String.fromEnvironment('GOOGLE_DRIVE_CLIENT_ID');
+  static const String builtInOneDriveClientId = String.fromEnvironment('ONEDRIVE_CLIENT_ID');
+  static const List<String> googleDriveScopes = <String>[
+    'https://www.googleapis.com/auth/drive.file',
   ];
 
-  static bool _googleSignInInitialized = false;
+  static bool get isGoogleConfigured => builtInGoogleClientId.trim().isNotEmpty;
+  static bool get isOneDriveConfigured => builtInOneDriveClientId.trim().isNotEmpty;
 
   static String defaultClientIdFor(CloudProvider provider) {
     return provider == CloudProvider.googleDrive
@@ -32,9 +41,34 @@ class CloudAuthService {
         : builtInOneDriveClientId.trim();
   }
 
+  static String formatGoogleSignInError({
+    required String codeName,
+    String? description,
+  }) {
+    final desc = (description ?? '').trim();
+    if (codeName == GoogleSignInExceptionCode.canceled.name) {
+      return 'Google sign-in was cancelled.';
+    }
+    if (desc.contains('28444')) {
+      return 'Google Cloud setup mismatch (code 28444). Verify package name com.swipeclean.app + signing SHA-1 in your Android OAuth client and the Web Client ID in GOOGLE_DRIVE_CLIENT_ID.';
+    }
+    if (codeName == GoogleSignInExceptionCode.clientConfigurationError.name) {
+      return 'Google sign-in configuration error. Verify your Web Client ID and Android OAuth client SHA-1.';
+    }
+    if (codeName == GoogleSignInExceptionCode.providerConfigurationError.name) {
+      return 'Google Play Services account sign-in is unavailable on this device.';
+    }
+    if (codeName == GoogleSignInExceptionCode.uiUnavailable.name) {
+      return 'Could not display the Google account chooser. Please try again.';
+    }
+    if (codeName == GoogleSignInExceptionCode.interrupted.name) {
+      return 'Google sign-in was interrupted. Please try again.';
+    }
+    return 'Google sign-in failed ($codeName). Check your network and Google Cloud setup.';
+  }
+
   static String generateCodeVerifier() {
-    const chars =
-        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
     final rand = Random.secure();
     return List.generate(64, (_) => chars[rand.nextInt(chars.length)]).join();
   }
@@ -50,74 +84,173 @@ class CloudAuthService {
     return List.generate(32, (_) => chars[rand.nextInt(chars.length)]).join();
   }
 
+  Future<void> _ensureGoogleInitialized({String? overrideServerClientId}) async {
+    final serverClientId = (overrideServerClientId?.trim().isNotEmpty == true)
+        ? overrideServerClientId!.trim()
+        : builtInGoogleClientId.trim();
+    if (serverClientId.isEmpty) {
+      throw const CloudAuthException(
+        'Cloud sign-in is not configured in this build.',
+        code: 'not_configured',
+      );
+    }
+    if (!_googleInitialized) {
+      await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+      _googleInitialized = true;
+    }
+  }
+
+  Future<CloudAccount> signInGoogle({
+    String? overrideServerClientId,
+    bool switchAccount = false,
+  }) async {
+    await _ensureGoogleInitialized(overrideServerClientId: overrideServerClientId);
+    final serverClientId = (overrideServerClientId?.trim().isNotEmpty == true)
+        ? overrideServerClientId!.trim()
+        : builtInGoogleClientId.trim();
+
+    try {
+      if (switchAccount) {
+        await GoogleSignIn.instance.signOut();
+      }
+
+      if (!GoogleSignIn.instance.supportsAuthenticate()) {
+        throw const CloudAuthException(
+          'Native Google sign-in is not supported on this platform.',
+          code: 'unsupported',
+        );
+      }
+
+      final GoogleSignInAccount account = await GoogleSignIn.instance.authenticate(
+        scopeHint: googleDriveScopes,
+      );
+
+      final authClient = account.authorizationClient;
+      var authorization = await authClient.authorizationForScopes(googleDriveScopes);
+      authorization ??= await authClient.authorizeScopes(googleDriveScopes);
+
+      final accessToken = authorization.accessToken;
+      if (accessToken.isEmpty) {
+        throw const CloudAuthException(
+          'Google Drive permission was not granted.',
+          code: 'empty_token',
+        );
+      }
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return CloudAccount(
+        provider: CloudProvider.googleDrive,
+        email: account.email,
+        displayName: account.displayName ?? account.email,
+        accessToken: accessToken,
+        refreshToken: '',
+        expiresAtMs: now + 55 * 60 * 1000,
+        clientId: serverClientId,
+        connectedAtMs: now,
+      );
+    } on GoogleSignInException catch (e) {
+      debugPrint(
+        '[SwipeClean][GoogleSignIn] code=${e.code.name} description=${e.description}',
+      );
+      final readable = formatGoogleSignInError(
+        codeName: e.code.name,
+        description: e.description,
+      );
+      throw CloudAuthException(
+        readable,
+        code: e.code.name,
+        isCancelled: e.code == GoogleSignInExceptionCode.canceled,
+      );
+    } on CloudAuthException {
+      rethrow;
+    } catch (e) {
+      debugPrint('[SwipeClean][GoogleSignIn] unexpected=$e');
+      throw const CloudAuthException(
+        'Could not complete Google Drive sign-in. Please check your connection and try again.',
+      );
+    }
+  }
+
+  Future<CloudAccount?> trySilentGoogleRefresh(CloudAccount existing) async {
+    final serverClientId = existing.clientId.trim().isNotEmpty
+        ? existing.clientId.trim()
+        : builtInGoogleClientId.trim();
+    if (serverClientId.isEmpty) return existing;
+
+    try {
+      await _ensureGoogleInitialized(overrideServerClientId: serverClientId);
+      final lightFuture = GoogleSignIn.instance.attemptLightweightAuthentication();
+      final account = lightFuture == null ? null : await lightFuture;
+      if (account == null) return null;
+
+      final auth = await account.authorizationClient.authorizationForScopes(googleDriveScopes);
+      if (auth == null || auth.accessToken.isEmpty) {
+        return null;
+      }
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return existing.copyWith(
+        email: account.email,
+        displayName: account.displayName ?? account.email,
+        accessToken: auth.accessToken,
+        expiresAtMs: now + 55 * 60 * 1000,
+        clientId: serverClientId,
+      );
+    } on GoogleSignInException catch (e) {
+      debugPrint(
+        '[SwipeClean][GoogleSignIn][Silent] code=${e.code.name} description=${e.description}',
+      );
+      return null;
+    } catch (e) {
+      debugPrint('[SwipeClean][GoogleSignIn][Silent] error=$e');
+      return null;
+    }
+  }
+
+  Future<void> signOutGoogle() async {
+    if (!isGoogleConfigured && !_googleInitialized) return;
+    try {
+      await _ensureGoogleInitialized();
+      await GoogleSignIn.instance.disconnect();
+    } catch (e) {
+      debugPrint('[SwipeClean][GoogleSignIn] signOut error=$e');
+      try {
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+    }
+  }
+
   Future<CloudAccount> signIn({
     required CloudProvider provider,
     required String clientId,
+    bool switchAccount = false,
   }) async {
     if (provider == CloudProvider.googleDrive) {
-      return _signInWithGoogleSdk(clientId: clientId);
-    }
-    return _signInWithBrowserOAuth(provider: provider, clientId: clientId);
-  }
-
-  Future<CloudAccount> _signInWithGoogleSdk({required String clientId}) async {
-    // google_sign_in 7.x on Android uses your Web application client ID as serverClientId.
-    const fallbackWebClientId =
-        '156083450834-65l4s00sonabitpd2l9boudq211dh2mt.apps.googleusercontent.com';
-    final trimmedId = clientId.trim();
-    final serverClientId =
-        trimmedId.isNotEmpty ? trimmedId : fallbackWebClientId;
-
-    if (!_googleSignInInitialized) {
-      await GoogleSignIn.instance.initialize(
-        serverClientId: serverClientId,
+      return signInGoogle(
+        overrideServerClientId: clientId,
+        switchAccount: switchAccount,
       );
-      _googleSignInInitialized = true;
     }
 
-    final GoogleSignInAccount user = await GoogleSignIn.instance.authenticate();
-
-    final GoogleSignInClientAuthorization auth =
-        await user.authorizationClient.authorizeScopes(_googleDriveScopes);
-
-    final accessToken = auth.accessToken;
-    if (accessToken.isEmpty) {
-      throw StateError('Empty access token received from Google Drive.');
-    }
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return CloudAccount(
-      provider: CloudProvider.googleDrive,
-      email: user.email,
-      displayName: user.displayName ?? user.email,
-      accessToken: accessToken,
-      refreshToken: '',
-      expiresAtMs: now + (3600 * 1000),
-      clientId: serverClientId,
-      connectedAtMs: now,
-    );
-  }
-
-  Future<CloudAccount> _signInWithBrowserOAuth({
-    required CloudProvider provider,
-    required String clientId,
-  }) async {
     final trimmedId = clientId.trim();
     if (trimmedId.isEmpty) {
-      throw StateError(
-          'OAuth Client ID is required to sign in to ${provider.label}.');
+      throw const CloudAuthException('Cloud sign-in is not configured in this build.');
     }
 
     final verifier = generateCodeVerifier();
     final challenge = generateCodeChallenge(verifier);
     final stateToken = generateState();
 
-    final authUri = _buildAuthUri(
-      provider: provider,
-      clientId: trimmedId,
-      challenge: challenge,
-      state: stateToken,
-    );
+    final authUri = Uri.https('login.microsoftonline.com', '/common/oauth2/v2.0/authorize', {
+      'client_id': trimmedId,
+      'redirect_uri': redirectUri,
+      'response_type': 'code',
+      'scope': 'Files.ReadWrite User.Read offline_access',
+      'code_challenge': challenge,
+      'code_challenge_method': 'S256',
+      'state': stateToken,
+      'prompt': 'select_account',
+    });
 
     final completer = Completer<Uri>();
     late final StreamSubscription<String> sub;
@@ -134,36 +267,30 @@ class CloudAuthService {
     try {
       final launched = await _channel.launchOAuthUrl(authUri.toString());
       if (!launched) {
-        throw StateError(
-            'Could not open browser for ${provider.label} sign-in.');
+        throw CloudAuthException('Could not open browser for ${provider.label} sign-in.');
       }
 
       final callbackUri = await completer.future.timeout(
         const Duration(minutes: 3),
-        onTimeout: () =>
-            throw TimeoutException('Sign-in timed out. Please try again.'),
+        onTimeout: () => throw const CloudAuthException('Sign-in timed out. Please try again.'),
       );
 
       final returnedError = callbackUri.queryParameters['error'];
       if (returnedError != null) {
-        final desc =
-            callbackUri.queryParameters['error_description'] ?? returnedError;
-        throw StateError('${provider.label} sign-in declined: $desc');
+        throw CloudAuthException('${provider.label} sign-in was declined ($returnedError).');
       }
 
       final returnedState = callbackUri.queryParameters['state'];
       if (returnedState != stateToken) {
-        throw StateError('OAuth state mismatch. Please retry sign-in.');
+        throw const CloudAuthException('OAuth state mismatch. Please retry sign-in.');
       }
 
       final code = callbackUri.queryParameters['code'];
       if (code == null || code.isEmpty) {
-        throw StateError(
-            'Missing authorization code from ${provider.label}.');
+        throw CloudAuthException('Missing authorization code from ${provider.label}.');
       }
 
-      final tokenData = await _exchangeCodeForToken(
-        provider: provider,
+      final tokenData = await _exchangeOneDriveCodeForToken(
         clientId: trimmedId,
         code: code,
         verifier: verifier,
@@ -172,16 +299,15 @@ class CloudAuthService {
       final accessToken = tokenData['access_token'] as String? ?? '';
       final refreshToken = tokenData['refresh_token'] as String? ?? '';
       final expiresIn = (tokenData['expires_in'] as num?)?.toInt() ?? 3600;
-
       if (accessToken.isEmpty) {
-        throw StateError('Empty access token received from ${provider.label}.');
+        throw CloudAuthException('Empty access token received from ${provider.label}.');
       }
 
-      final profile = await _fetchUserProfile(provider, accessToken);
+      final profile = await _fetchOneDriveProfile(accessToken);
       final now = DateTime.now().millisecondsSinceEpoch;
 
       return CloudAccount(
-        provider: provider,
+        provider: CloudProvider.oneDrive,
         email: profile.$1,
         displayName: profile.$2,
         accessToken: accessToken,
@@ -196,37 +322,24 @@ class CloudAuthService {
   }
 
   Future<CloudAccount> ensureValidToken(CloudAccount account) async {
-    if (!account.isExpired) return account;
-
     if (account.provider == CloudProvider.googleDrive) {
-      if (!_googleSignInInitialized) {
-        await GoogleSignIn.instance.initialize(
-          serverClientId: account.clientId,
-        );
-        _googleSignInInitialized = true;
+      if (!account.isExpired && account.accessToken.isNotEmpty) {
+        return account;
       }
-      final user = await GoogleSignIn.instance.attemptLightweightAuthentication();
-      if (user != null) {
-        final auth =
-            await user.authorizationClient.authorizeScopes(_googleDriveScopes);
-        if (auth.accessToken.isNotEmpty) {
-          return account.copyWith(
-            accessToken: auth.accessToken,
-            expiresAtMs: DateTime.now().millisecondsSinceEpoch + (3600 * 1000),
-          );
-        }
+      final refreshed = await trySilentGoogleRefresh(account);
+      if (refreshed != null) {
+        return refreshed;
       }
-      throw StateError(
-          'Google Drive session expired. Please reconnect in Settings.');
+      // Fall back to explicit authorization prompt if token expired and user interacted.
+      return signInGoogle(overrideServerClientId: account.clientId);
     }
 
+    if (!account.isExpired) return account;
     if (account.refreshToken.isEmpty) {
-      throw StateError(
-          '${account.provider.label} session expired. Please reconnect in Settings.');
+      throw CloudAuthException('${account.provider.label} session expired. Please reconnect in Settings.');
     }
 
-    final tokenUri = Uri.parse(
-        'https://login.microsoftonline.com/common/oauth2/v2.0/token');
+    final tokenUri = Uri.parse('https://login.microsoftonline.com/common/oauth2/v2.0/token');
     final body = <String, String>{
       'client_id': account.clientId,
       'grant_type': 'refresh_token',
@@ -237,7 +350,7 @@ class CloudAuthService {
     final data = await _postForm(tokenUri, body);
     final newAccess = data['access_token'] as String? ?? '';
     if (newAccess.isEmpty) {
-      throw StateError('Failed to refresh ${account.provider.label} token.');
+      throw CloudAuthException('Failed to refresh ${account.provider.label} token.');
     }
     final newRefresh = data['refresh_token'] as String? ?? account.refreshToken;
     final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 3600;
@@ -249,58 +362,31 @@ class CloudAuthService {
     );
   }
 
-  Uri _buildAuthUri({
-    required CloudProvider provider,
-    required String clientId,
-    required String challenge,
-    required String state,
-  }) {
-    return Uri.https(
-      'login.microsoftonline.com',
-      '/common/oauth2/v2.0/authorize',
-      {
-        'client_id': clientId,
-        'redirect_uri': redirectUri,
-        'response_type': 'code',
-        'scope': 'Files.ReadWrite User.Read offline_access',
-        'code_challenge': challenge,
-        'code_challenge_method': 'S256',
-        'state': state,
-        'prompt': 'select_account',
-      },
-    );
-  }
-
-  Future<dynamic> _exchangeCodeForToken({
-    required CloudProvider provider,
+  Future<Map<String, Object?>> _exchangeOneDriveCodeForToken({
     required String clientId,
     required String code,
     required String verifier,
   }) async {
-    final tokenUri = Uri.parse(
-        'https://login.microsoftonline.com/common/oauth2/v2.0/token');
-    final body = <String, String>{
+    final tokenUri = Uri.parse('https://login.microsoftonline.com/common/oauth2/v2.0/token');
+    return _postForm(tokenUri, {
       'client_id': clientId,
       'grant_type': 'authorization_code',
       'code': code,
       'redirect_uri': redirectUri,
       'code_verifier': verifier,
       'scope': 'Files.ReadWrite User.Read offline_access',
-    };
-    return _postForm(tokenUri, body);
+    });
   }
 
-  Future<(String, String)> _fetchUserProfile(
-      CloudProvider provider, String accessToken) async {
+  Future<(String, String)> _fetchOneDriveProfile(String accessToken) async {
     final client = HttpClient();
     try {
-      final url = Uri.parse('https://graph.microsoft.com/v1.0/me');
-      final req = await client.getUrl(url);
+      final req = await client.getUrl(Uri.parse('https://graph.microsoft.com/v1.0/me'));
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        return ('Connected account', provider.label);
+        return ('Connected account', CloudProvider.oneDrive.label);
       }
       final jsonMap = jsonDecode(text) as Map<String, Object?>;
       final email = (jsonMap['mail'] as String?) ??
@@ -309,35 +395,31 @@ class CloudAuthService {
       final name = jsonMap['displayName'] as String? ?? email;
       return (email, name);
     } catch (_) {
-      return ('Connected account', provider.label);
+      return ('Connected account', CloudProvider.oneDrive.label);
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<dynamic> _postForm(
-      Uri uri, Map<String, String> fields) async {
+  Future<Map<String, Object?>> _postForm(Uri uri, Map<String, String> fields) async {
     final client = HttpClient();
     try {
       final req = await client.postUrl(uri);
-      req.headers.contentType =
-          ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
+      req.headers.contentType = ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
       final encoded = fields.entries
-          .map((e) =>
-              '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+          .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
           .join('&');
       req.write(encoded);
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       final decoded = jsonDecode(text);
       if (decoded is! Map<String, Object?>) {
-        throw StateError('Unexpected OAuth server response.');
+        throw const CloudAuthException('Unexpected authentication response.');
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        final err = decoded['error_description'] ??
-            decoded['error'] ??
-            'HTTP ${res.statusCode}';
-        throw StateError('Token exchange failed: $err');
+        final err = decoded['error'] ?? 'HTTP ${res.statusCode}';
+        debugPrint('[SwipeClean][OneDriveAuth] token error=$err status=${res.statusCode}');
+        throw CloudAuthException('Sign-in token exchange failed ($err).');
       }
       return decoded;
     } finally {

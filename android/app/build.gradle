@@ -32,9 +32,13 @@ android {
         versionName = flutter.versionName
     }
 
+    def hasReleaseKeystore = keystorePropertiesFile.exists() &&
+            keystoreProperties.getProperty("storeFile") != null &&
+            file(keystoreProperties.getProperty("storeFile")).exists()
+
     signingConfigs {
         release {
-            if (keystorePropertiesFile.exists() && keystoreProperties.getProperty("storeFile") != null) {
+            if (hasReleaseKeystore) {
                 keyAlias keystoreProperties.getProperty("keyAlias")
                 keyPassword keystoreProperties.getProperty("keyPassword")
                 storeFile file(keystoreProperties.getProperty("storeFile"))
@@ -45,7 +49,7 @@ android {
 
     buildTypes {
         release {
-            if (keystorePropertiesFile.exists() && keystoreProperties.getProperty("storeFile") != null) {
+            if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release
             } else {
                 signingConfig signingConfigs.debug

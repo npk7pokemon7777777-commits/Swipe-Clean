@@ -5,6 +5,14 @@ import '../../domain/models/cloud_account.dart';
 import '../../domain/models/scanned_file.dart';
 import '../platform/storage_channel.dart';
 
+class CloudUploadCancelToken {
+  bool isCancelled = false;
+
+  void cancel() {
+    isCancelled = true;
+  }
+}
+
 class CloudUploadService {
   CloudUploadService(this._channel);
 
@@ -57,25 +65,67 @@ class CloudUploadService {
     required ScannedFile file,
     required String targetFolderName,
     String targetFolderId = '',
+    CloudUploadCancelToken? cancelToken,
+    void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     try {
-      if (account.provider == CloudProvider.googleDrive) {
-        final id = await _uploadToGoogleDrive(
-          token: account.accessToken,
-          file: file,
-          folderName: targetFolderName,
-          folderId: targetFolderId,
+      if (cancelToken?.isCancelled == true) {
+        return const CloudUploadResult(
+          success: false,
+          cancelled: true,
+          errorMessage: 'Upload cancelled.',
         );
-        return CloudUploadResult(success: true, remoteFileId: id);
-      } else {
-        final id = await _uploadToOneDrive(
-          token: account.accessToken,
-          file: file,
-          folderName: targetFolderName,
-          folderId: targetFolderId,
-        );
-        return CloudUploadResult(success: true, remoteFileId: id);
       }
+
+      if (account.provider == CloudProvider.googleDrive) {
+        final (id, verifiedSize) = await _uploadToGoogleDrive(
+          token: account.accessToken,
+          file: file,
+          folderName: targetFolderName,
+          folderId: targetFolderId,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+        );
+        if (verifiedSize != file.sizeBytes) {
+          return CloudUploadResult(
+            success: false,
+            errorMessage:
+                'Uploaded size mismatch for ${file.name} (expected ${file.sizeBytes} B, got $verifiedSize B).',
+          );
+        }
+        return CloudUploadResult(
+          success: true,
+          remoteFileId: id,
+          verifiedSizeBytes: verifiedSize,
+        );
+      } else {
+        final (id, verifiedSize) = await _uploadToOneDrive(
+          token: account.accessToken,
+          file: file,
+          folderName: targetFolderName,
+          folderId: targetFolderId,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+        );
+        if (verifiedSize != file.sizeBytes) {
+          return CloudUploadResult(
+            success: false,
+            errorMessage:
+                'Uploaded size mismatch for ${file.name} (expected ${file.sizeBytes} B, got $verifiedSize B).',
+          );
+        }
+        return CloudUploadResult(
+          success: true,
+          remoteFileId: id,
+          verifiedSizeBytes: verifiedSize,
+        );
+      }
+    } on _UploadCancelledException {
+      return const CloudUploadResult(
+        success: false,
+        cancelled: true,
+        errorMessage: 'Upload cancelled.',
+      );
     } catch (e) {
       return CloudUploadResult(success: false, errorMessage: '$e');
     }
@@ -100,7 +150,7 @@ class CloudUploadService {
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw StateError('Failed to list Google Drive folders (${res.statusCode}): $text');
+        throw StateError('Could not load Google Drive folders (HTTP ${res.statusCode}).');
       }
       final parsed = jsonDecode(text) as Map<String, Object?>;
       final files = parsed['files'] as List<Object?>? ?? const [];
@@ -140,7 +190,7 @@ class CloudUploadService {
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw StateError('Could not create Google Drive folder (${res.statusCode}): $text');
+        throw StateError('Could not create Google Drive folder (HTTP ${res.statusCode}).');
       }
       final created = jsonDecode(text) as Map<String, Object?>;
       return CloudFolder(
@@ -173,7 +223,7 @@ class CloudUploadService {
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw StateError('Failed to list OneDrive folders (${res.statusCode}): $text');
+        throw StateError('Could not load OneDrive folders (HTTP ${res.statusCode}).');
       }
       final parsed = jsonDecode(text) as Map<String, Object?>;
       final items = parsed['value'] as List<Object?>? ?? const [];
@@ -214,7 +264,7 @@ class CloudUploadService {
       final res = await req.close();
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw StateError('Could not create OneDrive folder (${res.statusCode}): $text');
+        throw StateError('Could not create OneDrive folder (HTTP ${res.statusCode}).');
       }
       final created = jsonDecode(text) as Map<String, Object?>;
       return CloudFolder(
@@ -252,9 +302,10 @@ class CloudUploadService {
   }
 
   Future<String> _ensureGoogleDriveFolder(String token, String folderName) async {
+    final targetName = folderName.trim().isEmpty ? 'SwipeClean Backup' : folderName.trim();
     final client = HttpClient();
     try {
-      final escaped = folderName.replaceAll("'", "\\'");
+      final escaped = targetName.replaceAll("'", "\\'");
       final queryUri = Uri.https('www.googleapis.com', '/drive/v3/files', {
         'q': "mimeType='application/vnd.google-apps.folder' and name='$escaped' and trashed=false",
         'fields': 'files(id,name)',
@@ -275,7 +326,7 @@ class CloudUploadService {
 
       final created = await _createGoogleDriveFolder(
         token: token,
-        name: folderName,
+        name: targetName,
         parentFolderId: '',
       );
       return created.id;
@@ -284,11 +335,26 @@ class CloudUploadService {
     }
   }
 
-  Future<String> _uploadToGoogleDrive({
+  Future<int?> _fetchGoogleDriveFileSize(HttpClient client, String token, String fileId) async {
+    if (fileId.isEmpty) return null;
+    final req = await client.getUrl(
+      Uri.parse('https://www.googleapis.com/drive/v3/files/$fileId?fields=id,size'),
+    );
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    final res = await req.close();
+    final text = await res.transform(utf8.decoder).join();
+    if (res.statusCode < 200 || res.statusCode >= 300) return null;
+    final jsonMap = jsonDecode(text) as Map<String, Object?>;
+    return int.tryParse('${jsonMap['size'] ?? ''}');
+  }
+
+  Future<(String, int)> _uploadToGoogleDrive({
     required String token,
     required ScannedFile file,
     required String folderName,
     required String folderId,
+    CloudUploadCancelToken? cancelToken,
+    void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     final resolvedFolderId =
         folderId.isNotEmpty ? folderId : await _ensureGoogleDriveFolder(token, folderName);
@@ -300,7 +366,7 @@ class CloudUploadService {
     final client = HttpClient();
     try {
       final initUri = Uri.parse(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size',
       );
       final initReq = await client.postUrl(initUri);
       initReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
@@ -314,17 +380,27 @@ class CloudUploadService {
       final initRes = await initReq.close();
       await initRes.drain<void>();
       if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
-        throw StateError('Drive upload init failed (${initRes.statusCode})');
+        throw StateError('Drive upload initialization failed (HTTP ${initRes.statusCode}).');
       }
       final sessionLocation = initRes.headers.value(HttpHeaders.locationHeader);
       if (sessionLocation == null || sessionLocation.isEmpty) {
-        throw StateError('Missing Google Drive resumable upload session URI.');
+        throw StateError('Missing Google Drive upload session URL.');
       }
 
       final sessionUri = Uri.parse(sessionLocation);
       var offset = 0;
       String? createdId;
+      int? remoteSize;
+
       while (offset < totalSize) {
+        if (cancelToken?.isCancelled == true) {
+          try {
+            final delReq = await client.deleteUrl(sessionUri);
+            await (await delReq.close()).drain<void>();
+          } catch (_) {}
+          throw const _UploadCancelledException();
+        }
+
         final remaining = totalSize - offset;
         final len = remaining < _chunkSize ? remaining : _chunkSize;
         final chunk = await _readFileChunk(file, offset, len);
@@ -345,25 +421,38 @@ class CloudUploadService {
         if (putRes.statusCode == 200 || putRes.statusCode == 201) {
           final jsonMap = jsonDecode(body) as Map<String, Object?>;
           createdId = jsonMap['id'] as String? ?? '';
+          remoteSize = int.tryParse('${jsonMap['size'] ?? ''}');
+          onProgress?.call(totalSize, totalSize);
           break;
         }
         if (putRes.statusCode != 308) {
-          throw StateError('Drive chunk upload failed (${putRes.statusCode}): $body');
+          throw StateError('Drive upload failed (HTTP ${putRes.statusCode}).');
         }
         offset += chunk.length;
+        onProgress?.call(offset, totalSize);
       }
 
-      return createdId ?? '';
+      final fileId = createdId ?? '';
+      if (fileId.isEmpty) {
+        throw StateError('Drive upload completed without returning a file ID.');
+      }
+      final verifiedSize = remoteSize ?? await _fetchGoogleDriveFileSize(client, token, fileId);
+      if (verifiedSize == null) {
+        throw StateError('Could not verify uploaded file size for ${file.name}.');
+      }
+      return (fileId, verifiedSize);
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<String> _uploadToOneDrive({
+  Future<(String, int)> _uploadToOneDrive({
     required String token,
     required ScannedFile file,
     required String folderName,
     required String folderId,
+    CloudUploadCancelToken? cancelToken,
+    void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     final totalSize = file.sizeBytes;
     if (totalSize <= 0) {
@@ -395,18 +484,28 @@ class CloudUploadService {
       final initRes = await initReq.close();
       final initText = await initRes.transform(utf8.decoder).join();
       if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
-        throw StateError('OneDrive session failed (${initRes.statusCode}): $initText');
+        throw StateError('OneDrive upload initialization failed (HTTP ${initRes.statusCode}).');
       }
       final initJson = jsonDecode(initText) as Map<String, Object?>;
       final uploadUrl = initJson['uploadUrl'] as String? ?? '';
       if (uploadUrl.isEmpty) {
-        throw StateError('Missing OneDrive uploadUrl.');
+        throw StateError('Missing OneDrive upload session URL.');
       }
 
       final targetUri = Uri.parse(uploadUrl);
       var offset = 0;
       String? createdId;
+      int? remoteSize;
+
       while (offset < totalSize) {
+        if (cancelToken?.isCancelled == true) {
+          try {
+            final delReq = await client.deleteUrl(targetUri);
+            await (await delReq.close()).drain<void>();
+          } catch (_) {}
+          throw const _UploadCancelledException();
+        }
+
         final remaining = totalSize - offset;
         final len = remaining < _chunkSize ? remaining : _chunkSize;
         final chunk = await _readFileChunk(file, offset, len);
@@ -427,17 +526,28 @@ class CloudUploadService {
         if (putRes.statusCode == 200 || putRes.statusCode == 201) {
           final jsonMap = jsonDecode(body) as Map<String, Object?>;
           createdId = jsonMap['id'] as String? ?? '';
+          remoteSize = (jsonMap['size'] as num?)?.toInt();
+          onProgress?.call(totalSize, totalSize);
           break;
         }
         if (putRes.statusCode != 202) {
-          throw StateError('OneDrive chunk upload failed (${putRes.statusCode}): $body');
+          throw StateError('OneDrive upload failed (HTTP ${putRes.statusCode}).');
         }
         offset += chunk.length;
+        onProgress?.call(offset, totalSize);
       }
 
-      return createdId ?? '';
+      final fileId = createdId ?? '';
+      if (fileId.isEmpty) {
+        throw StateError('OneDrive upload completed without returning a file ID.');
+      }
+      return (fileId, remoteSize ?? totalSize);
     } finally {
       client.close(force: true);
     }
   }
+}
+
+class _UploadCancelledException implements Exception {
+  const _UploadCancelledException();
 }

@@ -14,82 +14,39 @@ class SettingsScreen extends ConsumerWidget {
   Future<void> _connectProvider(
     BuildContext context,
     WidgetRef ref,
-    CloudProvider provider,
-    String existingClientId,
-  ) async {
+    CloudProvider provider, {
+    bool switchAccount = false,
+  }) async {
     final builtInId = CloudAuthService.defaultClientIdFor(provider);
-    var clientIdToUse = builtInId.isNotEmpty ? builtInId : existingClientId.trim();
-
-    if (clientIdToUse.isEmpty) {
-      final controller = TextEditingController();
-      final enteredId = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Connect ${provider.label}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  provider == CloudProvider.googleDrive
-                      ? 'No built-in Google Client ID was bundled in this APK build. Add GOOGLE_DRIVE_CLIENT_ID to GitHub Secrets for one-tap sign-in, or paste it once below with redirect URI:'
-                      : 'No built-in OneDrive Client ID was bundled in this APK build. Add ONEDRIVE_CLIENT_ID to GitHub Secrets for one-tap sign-in, or paste it once below with redirect URI:',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const SelectableText(
-                    CloudAuthService.redirectUri,
-                    style: TextStyle(fontFamily: 'monospace', fontSize: 12),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    labelText: '${provider.label} Client ID',
-                    hintText: provider == CloudProvider.googleDrive
-                        ? '123456-abc.apps.googleusercontent.com'
-                        : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-              child: const Text('Sign In'),
-            ),
-          ],
-        ),
+    if (builtInId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cloud sign-in is not configured in this build.')),
       );
-      controller.dispose();
-      if (enteredId == null || enteredId.isEmpty) return;
-      clientIdToUse = enteredId;
+      return;
     }
 
     if (!context.mounted) return;
     try {
-      await ref.read(swipeCleanProvider.notifier).connectCloudAccount(provider, clientIdToUse);
+      await ref.read(swipeCleanProvider.notifier).connectCloudAccount(
+            provider,
+            builtInId,
+            switchAccount: switchAccount,
+          );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('${provider.label} connected')),
         );
       }
-    } catch (e) {
+    } on CloudAuthException catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not connect ${provider.label}: $e')),
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not connect ${provider.label}. Please try again.')),
         );
       }
     }
@@ -202,8 +159,15 @@ class SettingsScreen extends ConsumerWidget {
                     context,
                     ref,
                     CloudProvider.googleDrive,
-                    settings.googleClientId,
                   ),
+                  onSwitchAccount: googleAccount == null
+                      ? null
+                      : () => _connectProvider(
+                            context,
+                            ref,
+                            CloudProvider.googleDrive,
+                            switchAccount: true,
+                          ),
                   onPickFolder: googleAccount == null
                       ? null
                       : () => _pickOrEditCloudFolder(context, ref, settings, googleAccount),
@@ -221,8 +185,15 @@ class SettingsScreen extends ConsumerWidget {
                     context,
                     ref,
                     CloudProvider.oneDrive,
-                    settings.microsoftClientId,
                   ),
+                  onSwitchAccount: oneDriveAccount == null
+                      ? null
+                      : () => _connectProvider(
+                            context,
+                            ref,
+                            CloudProvider.oneDrive,
+                            switchAccount: true,
+                          ),
                   onPickFolder: oneDriveAccount == null
                       ? null
                       : () => _pickOrEditCloudFolder(context, ref, settings, oneDriveAccount),
@@ -467,6 +438,7 @@ class _CloudAccountTile extends StatelessWidget {
     required this.isActive,
     required this.busy,
     required this.onConnect,
+    this.onSwitchAccount,
     this.onPickFolder,
     required this.onDisconnect,
   });
@@ -478,59 +450,97 @@ class _CloudAccountTile extends StatelessWidget {
   final bool isActive;
   final bool busy;
   final VoidCallback onConnect;
+  final VoidCallback? onSwitchAccount;
   final VoidCallback? onPickFolder;
   final VoidCallback onDisconnect;
 
   @override
   Widget build(BuildContext context) {
     final connected = account != null;
-    return ListTile(
-      leading: Icon(
-        icon,
-        color: connected ? AppTheme.cobalt : Theme.of(context).colorScheme.onSurfaceVariant,
-      ),
-      title: Row(
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Flexible(child: Text(provider.label)),
-          if (connected && isActive) ...[
-            const SizedBox(width: 8),
-            const Text(
-              'Active',
-              style: TextStyle(
-                color: AppTheme.emerald,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+          Row(
+            children: [
+              Icon(
+                icon,
+                color: connected ? AppTheme.cobalt : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-            ),
-          ],
-        ],
-      ),
-      subtitle: Text(
-        connected
-            ? '${account!.email}\nFolder: $selectedFolderName'
-            : 'Optional — connect to enable Move to Cloud',
-      ),
-      isThreeLine: connected,
-      trailing: connected
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            provider.label,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        if (connected && isActive) ...[
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Active',
+                            style: TextStyle(
+                              color: AppTheme.emerald,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      connected
+                          ? '${account!.email}\nFolder: $selectedFolderName'
+                          : 'Optional — connect to enable Move to Cloud',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+              if (!connected) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  onPressed: busy ? null : onConnect,
+                  child: const Text('Connect'),
+                ),
+              ],
+            ],
+          ),
+          if (connected) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 if (onPickFolder != null)
-                  IconButton(
-                    tooltip: 'Choose destination folder',
+                  OutlinedButton.icon(
                     onPressed: busy ? null : onPickFolder,
-                    icon: const Icon(Icons.folder_open_rounded),
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    label: const Text('Folder'),
+                  ),
+                if (onSwitchAccount != null)
+                  TextButton(
+                    onPressed: busy ? null : onSwitchAccount,
+                    child: const Text('Switch account'),
                   ),
                 TextButton(
                   onPressed: busy ? null : onDisconnect,
                   child: const Text('Disconnect'),
                 ),
               ],
-            )
-          : FilledButton.tonal(
-              onPressed: busy ? null : onConnect,
-              child: const Text('Connect'),
             ),
+          ],
+        ],
+      ),
     );
   }
 }

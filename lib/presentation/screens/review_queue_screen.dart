@@ -93,7 +93,9 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
     final result = await ref.read(swipeCleanProvider.notifier).uploadCloudQueueFiles(cloudFiles);
     if (mounted) {
       final msg = result.$2 != null
-          ? 'Uploaded ${result.$1} of ${cloudFiles.length} files (${result.$2})'
+          ? (result.$1 == 0
+              ? result.$2!
+              : 'Uploaded ${result.$1} of ${cloudFiles.length} files (${result.$2}). Remaining files kept safely.')
           : 'Uploaded ${result.$1} files to ${active.provider.label}';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
@@ -227,14 +229,29 @@ class _ReviewQueueScreenState extends ConsumerState<ReviewQueueScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   LinearProgressIndicator(
-                                    value: state.cloudUploadTotal > 0
-                                        ? state.cloudUploadCompleted / state.cloudUploadTotal
-                                        : null,
+                                    value: state.cloudUploadBytesTotal > 0
+                                        ? (state.cloudUploadBytesSent / state.cloudUploadBytesTotal)
+                                            .clamp(0.0, 1.0)
+                                        : (state.cloudUploadTotal > 0
+                                            ? state.cloudUploadCompleted / state.cloudUploadTotal
+                                            : null),
                                   ),
                                   const SizedBox(height: 6),
-                                  Text(
-                                    'Uploading ${state.cloudUploadCompleted} of ${state.cloudUploadTotal}...',
-                                    style: theme.textTheme.bodySmall,
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          'Uploading ${state.cloudUploadCompleted} of ${state.cloudUploadTotal}'
+                                          '${state.cloudUploadBytesTotal > 0 ? ' (${formatBytes(state.cloudUploadBytesSent)} / ${formatBytes(state.cloudUploadBytesTotal)})' : ''}',
+                                          style: theme.textTheme.bodySmall,
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: () =>
+                                            ref.read(swipeCleanProvider.notifier).cancelCloudUpload(),
+                                        child: const Text('Cancel'),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               )

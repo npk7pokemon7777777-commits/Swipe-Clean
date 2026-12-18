@@ -29,7 +29,7 @@ Review your phone's clutter one card at a time:
 
 ## Architecture & Key Design Decisions
 
-- **Offline & Private**: Zero `INTERNET` or `ACCESS_NETWORK_STATE` permissions in `android/app/src/main/AndroidManifest.xml`. No ads, no analytics, no telemetry.
+- **Offline by Default**: SwipeClean works 100% offline with zero accounts required. The `INTERNET` permission in `android/app/src/main/AndroidManifest.xml` is used only for optional cloud backup features (no ads, no analytics, no telemetry).
 - **MediaStore + All-Files Hybrid**:
   - Images, Videos, and Audio are queried rapidly via `MediaStore` through `MethodChannel("com.swipeclean.app/storage")` and batched into a single `MediaStore.createTrashRequest` / `createDeleteRequest` system prompt on Android 11+.
   - Non-media files (PDFs, Documents, Downloads, APKs, Archives) are scanned across primary and mounted secondary storage volumes when `MANAGE_EXTERNAL_STORAGE` is granted and moved to `getExternalFilesDir(null)/recycle_bin` (hidden from gallery scanners) using atomic rename with cross-volume copy+fsync+delete fallback.
@@ -41,10 +41,38 @@ Review your phone's clutter one card at a time:
 ## Optional Cloud Backup (Google Drive & Microsoft OneDrive)
 
 - SwipeClean works 100% offline by default. Optionally connect **Google Drive**, **Microsoft OneDrive**, or both under **Settings → Cloud Accounts (Optional)** to enable the **Move to Cloud** button in swipe decks and browse/select a target cloud folder.
-- **Zero-prompt sign-in in APK builds:** Add two repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
-  - `GOOGLE_DRIVE_CLIENT_ID`: Your Google Cloud OAuth Client ID (Android/Web) with redirect URI `com.swipeclean.app://oauth2redirect` (keep OAuth Consent Screen in Testing and add your Gmail under Test users).
-  - `ONEDRIVE_CLIENT_ID`: Your Microsoft Entra (Azure) App Client ID with Mobile/Desktop redirect URI `com.swipeclean.app://oauth2redirect`.
-  GitHub Actions passes both via `--dart-define` when compiling the APK so tapping **Connect** opens the standard Google/Microsoft account sign-in directly.
+- **Native Google Sign-In (`google_sign_in`):** Google Drive uses native Android Sign-In with both an **Android OAuth client** (matching package `com.swipeclean.app` + your permanent release keystore SHA-1) and a **Web application OAuth client** whose Client ID is passed via `GOOGLE_DRIVE_CLIENT_ID` (`serverClientId`). Redirect URIs are **not** used for native Google Sign-In.
+- **OneDrive (`ONEDRIVE_CLIENT_ID`):** Uses Microsoft OAuth PKCE with Mobile/Desktop redirect URI `com.swipeclean.app://oauth2redirect`.
+
+### Manual Setup Checklist
+
+1. **Create a permanent keystore once (Termux or any PC):**
+   ```bash
+   keytool -genkey -v -keystore swipeclean.jks -alias swipeclean -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   - Print SHA-1:
+     ```bash
+     keytool -list -v -keystore swipeclean.jks -alias swipeclean
+     ```
+   - Encode Base64:
+     ```bash
+     base64 -w0 swipeclean.jks
+     ```
+2. **Add GitHub repository secrets** (**Settings → Secrets and variables → Actions**):
+   - `KEYSTORE_BASE64`
+   - `KEYSTORE_PASSWORD`
+   - `KEY_ALIAS`
+   - `GOOGLE_DRIVE_CLIENT_ID`
+   - `ONEDRIVE_CLIENT_ID`
+3. **Google Cloud Console:**
+   - Enable **Google Drive API**.
+   - **Google Auth Platform → Audience:** External, Testing, add your Gmail as a **Test user**.
+   - **Data access:** add scope `https://www.googleapis.com/auth/drive.file` (`.../auth/drive.file`).
+   - **Clients:**
+     - **Android client:** package `com.swipeclean.app`, SHA-1 from step 1.
+     - **Web application client:** NO redirect URI needed; copy its Client ID into GitHub secret `GOOGLE_DRIVE_CLIENT_ID`.
+4. **Uninstall any older SwipeClean APK** built with a different signing key before installing the newly signed APK.
+5. **Wait ~5 minutes** after saving changes in Google Auth Platform before testing sign-in on your phone.
 
 ## Known Limitations
 - `Android/data` and `Android/obb` subtrees are restricted by Android 11+ scoped storage and are intentionally skipped.
