@@ -271,7 +271,7 @@ class CloudAuthService {
     );
   }
 
-  Future> _exchangeCodeForToken({
+  Future<dynamic> _exchangeCodeForToken({
     required CloudProvider provider,
     required String clientId,
     required String code,
@@ -315,7 +315,7 @@ class CloudAuthService {
     }
   }
 
-  Future> _postForm(
+  Future<dynamic> _postForm(
       Uri uri, Map<String, String> fields) async {
     final client = HttpClient();
     try {
