@@ -28,13 +28,16 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
+          cache: false
+
+      - name: Install Dart & Flutter packages
+        run: flutter pub get
 
       - name: Ensure Gradle wrapper exists
         run: |
-          if [ ! -f android/gradlew ]; then
+          if [ ! -f android/gradlew ] || [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
             TMP_DIR=$(mktemp -d)
-            flutter create --org com.swipeclean "$TMP_DIR/tmp_app"
+            (cd "$TMP_DIR" && flutter create --no-pub --platforms=android --org com.swipeclean tmp_app)
             cp "$TMP_DIR/tmp_app/android/gradlew" android/gradlew
             cp "$TMP_DIR/tmp_app/android/gradlew.bat" android/gradlew.bat
             mkdir -p android/gradle/wrapper
@@ -42,9 +45,6 @@ jobs:
             chmod +x android/gradlew
             rm -rf "$TMP_DIR"
           fi
-
-      - name: Install Dart & Flutter packages
-        run: flutter pub get
 
       - name: Generate Android app icon
         run: dart run flutter_launcher_icons
